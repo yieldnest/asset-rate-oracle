@@ -284,6 +284,31 @@ The three needs are an upper band, a lower band and a growth model, for an indiv
 - **Closest starting points.** Fluid for the per-asset structure, Lagoon for separate upper and lower yearly rates, and Venus for the audited self-rolling snapshot.
 - **What would be new.** The combination itself: per asset, growth-based on both sides, read live, and halting on a large drop. Deriving the growth rate from the asset's own history has no live precedent and would need the most careful design.
 
+### 9.8 Cross-checking a source against other sources
+
+This is a separate layer from the growth band. The band asks whether a rate moved plausibly over time. A cross-check asks whether independent sources agree at the same moment. A manipulated source can pass the first and fail the second, so the two stack.
+
+Several live systems do only this: source a price and compare it with counterpoints. The file paths under Sources were confirmed to exist, but the code was not re-read for this section. The behaviour below is from the earlier research (Venus, Gearbox) and from general knowledge (the rest), and should be checked before use.
+
+| System | How it sources | How it cross-checks | On deviation |
+|---|---|---|---|
+| Venus `ResilientOracle` + `BoundValidator` | Main, pivot and fallback oracle per asset | Main price must sit within an upper and lower ratio of the pivot | Tries the fallback against the pivot; reverts if nothing agrees |
+| Synthetix V3 oracle manager | A graph of nodes: Chainlink, Pyth, Uniswap TWAP, external | Reducer nodes (min, max, median, mean) plus deviation and staleness circuit-breaker nodes | The node reverts |
+| Liquity v2 price feeds | Market feed plus the staking token's canonical rate | Compares market price with the canonical rate against a threshold | Uses the more conservative price; shuts the branch down if a source fails |
+| Compound v2 `UniswapAnchoredView` | A reported price | Must sit within a band around a Uniswap TWAP anchor | Rejects the reported price |
+| Fluid oracles | Chainlink or Redstone plus a Uniswap TWAP | One is checked against the other with a maximum delta | Reverts or falls back, depending on the oracle type |
+| Gearbox `PriceOracleV3` | Main and reserve feed per token | The safe price takes the lower of the two | No halt; it prices conservatively |
+| Maker/Sky medianizer + OSM | Many independent reporters | Median of reporters, then a one-hour delay before use | The delay gives governance time to freeze |
+| Steakhouse meta-oracle (for Morpho) | Primary and backup oracle | Deviation between them, with a timelock | Switches to the backup after the delay |
+
+The Fluid and Steakhouse rows have no confirmed source link.
+
+Three are worth a closer look for this module:
+
+- **Venus** is the most practical. It is the same audited codebase as `CorrelatedTokenOracle`, so the growth cap and the cross-check already compose: the capped oracle is plugged in as a source, and `ResilientOracle` validates it against a pivot.
+- **Synthetix V3** is the best model if the cross-check should be configurable per asset without new code, because sources and checks are nodes wired together.
+- **Liquity v2** is the best model for staking tokens, because it compares what the token says it is worth with what the market pays for it.
+
 ---
 
 ## 10. Unverified or open
@@ -342,6 +367,16 @@ The three needs are an upper band, a lower band and a growth model, for an indiv
 - Yearn: https://github.com/yearn/tokenized-strategy-periphery/blob/master/src/Bases/HealthCheck/BaseHealthCheck.sol
 - Mellow: https://github.com/mellow-finance/flexible-vaults/blob/main/src/oracles/Oracle.sol
 - Morpho: https://github.com/morpho-org/vault-v2/blob/main/src/VaultV2.sol
+
+**Cross-checking systems**
+- Venus: https://github.com/VenusProtocol/oracle/blob/main/contracts/ResilientOracle.sol
+- Venus: https://github.com/VenusProtocol/oracle/blob/main/contracts/oracles/BoundValidator.sol
+- Synthetix: https://github.com/Synthetixio/synthetix-v3/tree/main/protocol/oracle-manager/contracts/nodes
+- Liquity v2: https://github.com/liquity/bold/tree/main/contracts/src/PriceFeeds
+- Compound: https://github.com/compound-finance/open-oracle/blob/master/contracts/Uniswap/UniswapAnchoredView.sol
+- Gearbox: https://github.com/Gearbox-protocol/core-v3/blob/main/contracts/core/PriceOracleV3.sol
+- Maker: https://github.com/makerdao/median/blob/master/src/median.sol
+- Maker: https://github.com/makerdao/osm/blob/master/src/osm.sol
 
 **Other bounded oracles**
 - Gearbox: https://github.com/Gearbox-protocol/oracles-v3/blob/main/contracts/oracles/LPPriceFeed.sol
