@@ -266,6 +266,24 @@ The recommendation in section 7 stands, with a clearer set of parts to borrow:
 - **Two rates per direction:** Fluid and Venus `DeviationBoundedOracle` are live precedent.
 - **Write-time check:** Gearbox's `setLimiter` pattern on every parameter change.
 
+### 9.7 Does any live oracle meet all three needs?
+
+The three needs are an upper band, a lower band and a growth model, for an individual asset. No live oracle meets all three. Each covers two of the three, or covers all three at the wrong level.
+
+| Oracle | Upper band | Lower band | Growth model | Why it falls short |
+|---|---|---|---|---|
+| Fluid `fluidCappedRate` | Yes, yearly rate cap | Yes, fixed % below a high-water mark | Upper side only | On a drop it reports the floor instead of the real rate, and the floor is not growth-based |
+| Lagoon guardrails | Yes, yearly rate | Yes, separate yearly rate | Both sides | Works on the whole vault's share price, not per asset, and only checks values an operator proposes |
+| Makina `maxSharePriceChangeRate` | Yes | Yes | Both sides, one symmetric rate | Vault level only |
+| Midas growth feed | Yes, max APR and max price | Yes, min APR and min price | Yes, the price accrues at a stated APR | It grows a price the operator reports; it does not check someone else's on-chain rate |
+| Venus `CorrelatedTokenOracle`, Aave CAPO | Yes, yearly rate cap | No | Upper side only | No protection on the way down |
+| Gearbox `LPPriceFeed` | Yes | Yes | None | Static band, moved by hand |
+| Mellow `Oracle` | Yes | Yes | None | Per-report deviation, no time scaling |
+
+- **No growth predictor exists.** Nothing live derives the growth rate from observed data; in every system it is a number a person or risk team sets. Midas is the nearest, because the price moves along the stated APR between updates, but an operator still supplies that APR.
+- **Closest starting points.** Fluid for the per-asset structure, Lagoon for separate upper and lower yearly rates, and Venus for the audited self-rolling snapshot.
+- **What would be new.** The combination itself: per asset, growth-based on both sides, read live, and halting on a large drop. Deriving the growth rate from the asset's own history has no live precedent and would need the most careful design.
+
 ---
 
 ## 10. Unverified or open
