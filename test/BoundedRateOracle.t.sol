@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: BSD-3-Clause
+pragma solidity ^0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
+
+import {BoundedRateOracle} from "../src/BoundedRateOracle.sol";
+import {IBoundedRateOracle} from "../src/interfaces/IBoundedRateOracle.sol";
+import {ERC4626RateSource} from "../src/sources/ERC4626RateSource.sol";
+import {MockSource} from "./mocks/MockSource.sol";
+import {ResilientOracleLike} from "./mocks/ResilientOracleLike.sol";
+import {MockToken, MockERC4626} from "./mocks/MockERC4626.sol";
+
+contract BoundedRateOracleTest is Test {
+    address internal constant ASSET = address(0xA55E7);
+    address internal admin = makeAddr("admin");
+    address internal configurator = makeAddr("configurator");
+    address internal guardian = makeAddr("guardian");
+    address internal stranger = makeAddr("stranger");
+
+    uint256 internal constant START_RATE = 1.2e18;
+    uint256 internal constant UPPER_GROWTH = 0.04e18; // 4% a year
+    int256 internal constant LOWER_GROWTH = 0.01e18; // 1% a year
+    uint256 internal constant MARGIN = 0.005e18; // 0.5%
+    uint256 internal constant INTERVAL = 1 days;
+
+    MockSource internal source;
+    BoundedRateOracle internal oracle;
+
+    function setUp() public {
+        vm.warp(1_800_000_000);
+        source = new MockSource(START_RATE);
+        oracle = _deploy(_config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Revert));
+    }
+
+    function _config(IBoundedRateOracle.BoundAction upperAction, IBoundedRateOracle.BoundAction lowerAction)
+        internal
+        pure
+        returns (IBoundedRateOracle.Config memory)
+    {
+        return IBoundedRateOracle.Config({
+            upperGrowthRate: UPPER_GROWTH,
+            lowerGrowthRate: LOWER_GROWTH,
+            upperMargin: MARGIN,
+            lowerMargin: MARGIN,
+            rollInterval: INTERVAL,
+            upperAction: upperAction,
+            lowerAction: lowerAction
+        });
+    }
+
+    function _deploy(IBoundedRateOracle.Config memory cfg) internal returns (BoundedRateOracle o) {
+        o = new BoundedRateOracle(ASSET, address(source), admin, cfg);
+        vm.startPrank(admin);
+        o.grantRole(o.CONFIG_ROLE(), configurator);
+        o.grantRole(o.GUARDIAN_ROLE(), guardian);
+        vm.stopPrank();
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Construction
+    // --------------------------------------------------------------------------------------
+
+    function test_constructor_anchorsOnSourceRate() public view {
+        assertEq(oracle.referenceRate(), START_RATE);
+        assertEq(oracle.referenceTimestamp(), block.timestamp);
+        assertEq(oracle.ASSET(), ASSET);
+        assertEq(address(oracle.SOURCE()), address(source));
+        assertTrue(oracle.hasRole(oracle.DEFAULT_ADMIN_ROLE(), admin));
+    }
+
+    function test_constructor_revertsOnZeroAddress() public {
+        IBoundedRateOracle.Config memory cfg =
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap);
+        vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
+        new BoundedRateOracle(address(0), address(source), admin, cfg);
+        vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
+        new BoundedRateOracle(ASSET, address(0), admin, cfg);
+        vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
+        new BoundedRateOracle(ASSET, address(source), address(0), cfg);
+    }
+
+    function test_constructor_revertsOnZeroSourceRate() public {
+        source.setRate(0);
+        vm.expectRevert(IBoundedRateOracle.InvalidSourceRate.selector);
+        new BoundedRateOracle(
+            ASSET,
+            address(source),
+            admin,
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap)
+        );
+    }
+
+    function test_constructor_revertsOnInvalidConfig() public {
+        IBoundedRateOracle.Config memory cfg =
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap);
+
+        cfg.lowerGrowthRate = int256(UPPER_GROWTH) + 1;
+        vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
+        new BoundedRateOracle(ASSET, address(source), admin, cfg);
+
+        cfg.lowerGrowthRate = LOWER_GROWTH;
+        cfg.upperMargin = 0.5e18 + 1;
+        vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
+        new BoundedRateOracle(ASSET, address(source), admin, cfg);
+
+        cfg.upperMargin = MARGIN;
+        cfg.rollInterval = 1 hours - 1;
+        vm.expectRevert(IBoundedRateOracle.InvalidRollInterval.selector);
+        new BoundedRateOracle(ASSET, address(source), admin, cfg);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Bounds
+    // --------------------------------------------------------------------------------------
+
+    function test_bounds_atReferenceTime() public view {
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        assertEq(upper, START_RATE * 1005 / 1000);
+        assertEq(lower, START_RATE * 995 / 1000);
+    }
+
+    function test_bounds_growLinearlyOverAYear() public {
+        vm.warp(block.timestamp + 365 days);
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        assertEq(upper, START_RATE * 1005 / 1000 * 104 / 100);
+        assertEq(lower, START_RATE * 995 / 1000 * 101 / 100);
+    }
+
+    function test_bounds_negativeLowerGrowthLetsFloorFall() public {
+        IBoundedRateOracle.Config memory cfg =
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Revert);
+        cfg.lowerGrowthRate = -0.1e18;
+        BoundedRateOracle o = _deploy(cfg);
+
+        vm.warp(block.timestamp + 365 days);
+        (uint256 lower,) = o.bounds();
+        assertEq(lower, START_RATE * 995 / 1000 * 90 / 100);
+
+        vm.warp(block.timestamp + 20 * 365 days);
+        (lower,) = o.bounds();
+        assertEq(lower, 0);
+    }
+
+    function testFuzz_bounds_lowerNeverAboveUpper(
+        uint256 rate,
+        uint256 upperGrowth,
+        int256 lowerGrowth,
+        uint256 upperMargin,
+        uint256 lowerMargin,
+        uint256 elapsed
+    ) public {
+        rate = bound(rate, 1, 1e30);
+        upperGrowth = bound(upperGrowth, 0, 10e18);
+        lowerGrowth = bound(lowerGrowth, -10e18, int256(upperGrowth));
+        upperMargin = bound(upperMargin, 0, 0.5e18);
+        lowerMargin = bound(lowerMargin, 0, 0.5e18);
+        elapsed = bound(elapsed, 0, 50 * 365 days);
+
+        source.setRate(rate);
+        IBoundedRateOracle.Config memory cfg =
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap);
+        cfg.upperGrowthRate = upperGrowth;
+        cfg.lowerGrowthRate = lowerGrowth;
+        cfg.upperMargin = upperMargin;
+        cfg.lowerMargin = lowerMargin;
+        BoundedRateOracle o = _deploy(cfg);
+
+        vm.warp(block.timestamp + elapsed);
+        (uint256 lower, uint256 upper) = o.bounds();
+        assertLe(lower, upper);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Reads
+    // --------------------------------------------------------------------------------------
+
+    function test_getPrice_passesThroughInBand() public {
+        assertEq(oracle.getPrice(ASSET), START_RATE);
+        source.setRate(START_RATE + 1e15);
+        assertEq(oracle.getPrice(ASSET), START_RATE + 1e15);
+    }
+
+    function test_getPrice_revertsForOtherAsset() public {
+        vm.expectRevert(abi.encodeWithSelector(IBoundedRateOracle.UnsupportedAsset.selector, address(1)));
+        oracle.getPrice(address(1));
+    }
+
+    function test_getPrice_revertsOnZeroSourceRate() public {
+        source.setRate(0);
+        vm.expectRevert(IBoundedRateOracle.InvalidSourceRate.selector);
+        oracle.getPrice(ASSET);
+    }
+
+    function test_getPrice_capsAboveUpperBound() public {
+        (, uint256 upper) = oracle.bounds();
+        source.setRate(upper * 2);
+        assertEq(oracle.getPrice(ASSET), upper);
+        assertTrue(oracle.isCapped());
+    }
+
+    function test_getPrice_revertsAboveUpperBoundWhenConfigured() public {
+        BoundedRateOracle o =
+            _deploy(_config(IBoundedRateOracle.BoundAction.Revert, IBoundedRateOracle.BoundAction.Revert));
+        (, uint256 upper) = o.bounds();
+        source.setRate(upper + 1);
+        vm.expectRevert(abi.encodeWithSelector(IBoundedRateOracle.RateAboveUpperBound.selector, upper + 1, upper));
+        o.getPrice(ASSET);
+    }
+
+    function test_getPrice_revertsBelowLowerBound() public {
+        (uint256 lower,) = oracle.bounds();
+        source.setRate(lower - 1);
+        vm.expectRevert(abi.encodeWithSelector(IBoundedRateOracle.RateBelowLowerBound.selector, lower - 1, lower));
+        oracle.getPrice(ASSET);
+    }
+
+    function test_getPrice_capsBelowLowerBoundWhenConfigured() public {
+        BoundedRateOracle o = _deploy(_config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap));
+        (uint256 lower,) = o.bounds();
+        source.setRate(lower / 2);
+        assertEq(o.getPrice(ASSET), lower);
+    }
+
+    function test_getPrice_revertClearsWhenRateReturns() public {
+        (uint256 lower,) = oracle.bounds();
+        source.setRate(lower - 1);
+        vm.expectRevert();
+        oracle.getPrice(ASSET);
+
+        source.setRate(lower);
+        assertEq(oracle.getPrice(ASSET), lower);
+    }
+
+    function test_status_reportsBreachWithoutReverting() public {
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        source.setRate(lower - 1);
+        (uint256 rate, uint256 l, uint256 u, IBoundedRateOracle.BandState state) = oracle.status();
+        assertEq(rate, lower - 1);
+        assertEq(l, lower);
+        assertEq(u, upper);
+        assertEq(uint8(state), uint8(IBoundedRateOracle.BandState.BelowLower));
+
+        source.setRate(upper + 1);
+        (,,, state) = oracle.status();
+        assertEq(uint8(state), uint8(IBoundedRateOracle.BandState.AboveUpper));
+    }
+
+    function testFuzz_getPrice_alwaysInsideBandWhenBothSidesCap(uint256 rate, uint256 elapsed) public {
+        BoundedRateOracle o = _deploy(_config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap));
+        rate = bound(rate, 1, 1e30);
+        elapsed = bound(elapsed, 0, 10 * 365 days);
+
+        vm.warp(block.timestamp + elapsed);
+        source.setRate(rate);
+        (uint256 lower, uint256 upper) = o.bounds();
+        uint256 price = o.getPrice(ASSET);
+
+        assertGe(price, lower);
+        assertLe(price, upper);
+        if (rate >= lower && rate <= upper) assertEq(price, rate);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Rolling the reference
+    // --------------------------------------------------------------------------------------
+
+    function test_updateSnapshot_doesNothingBeforeInterval() public {
+        uint256 time = oracle.referenceTimestamp();
+        vm.warp(block.timestamp + INTERVAL - 1);
+        source.setRate(START_RATE + 1e14);
+        oracle.updateSnapshot();
+        assertEq(oracle.referenceRate(), START_RATE);
+        assertEq(oracle.referenceTimestamp(), time);
+    }
+
+    function test_updateSnapshot_adoptsInBandRate() public {
+        vm.warp(block.timestamp + INTERVAL);
+        source.setRate(START_RATE + 1e14);
+        vm.prank(stranger);
+        oracle.updateSnapshot();
+        assertEq(oracle.referenceRate(), START_RATE + 1e14);
+        assertEq(oracle.referenceTimestamp(), block.timestamp);
+    }
+
+    function test_updateSnapshot_aboveUpperKeepsCapContinuous() public {
+        vm.warp(block.timestamp + INTERVAL);
+        (, uint256 upperBefore) = oracle.bounds();
+        source.setRate(upperBefore * 3);
+
+        oracle.updateSnapshot();
+        (, uint256 upperAfter) = oracle.bounds();
+
+        assertLe(upperAfter, upperBefore);
+        assertApproxEqAbs(upperAfter, upperBefore, 2);
+        assertLt(oracle.referenceRate(), upperBefore);
+        assertEq(oracle.getPrice(ASSET), upperAfter);
+    }
+
+    function test_updateSnapshot_belowLowerKeepsFloorContinuous() public {
+        vm.warp(block.timestamp + INTERVAL);
+        (uint256 lowerBefore,) = oracle.bounds();
+        source.setRate(lowerBefore / 2);
+
+        oracle.updateSnapshot();
+        (uint256 lowerAfter,) = oracle.bounds();
+
+        assertGe(lowerAfter, lowerBefore);
+        assertApproxEqAbs(lowerAfter, lowerBefore, 2);
+        vm.expectRevert();
+        oracle.getPrice(ASSET);
+    }
+
+    function test_updateSnapshot_sustainedBreachNeverLowersFloor() public {
+        source.setRate(START_RATE / 2);
+        (uint256 previous,) = oracle.bounds();
+        for (uint256 i; i < 30; ++i) {
+            vm.warp(block.timestamp + INTERVAL);
+            oracle.updateSnapshot();
+            (uint256 lower,) = oracle.bounds();
+            assertGe(lower, previous);
+            previous = lower;
+        }
+        vm.expectRevert();
+        oracle.getPrice(ASSET);
+    }
+
+    function test_updateSnapshot_sustainedCapGrowsOnlyAtUpperRate() public {
+        (, uint256 initialUpper) = oracle.bounds();
+        source.setRate(START_RATE * 10);
+        for (uint256 i; i < 365; ++i) {
+            vm.warp(block.timestamp + INTERVAL);
+            oracle.updateSnapshot();
+        }
+        (, uint256 upper) = oracle.bounds();
+        // 4% a year compounded daily is about 4.08%; rolling must not add the margin each time.
+        assertGt(upper, initialUpper * 104 / 100);
+        assertLt(upper, initialUpper * 10409 / 10000);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Recovery
+    // --------------------------------------------------------------------------------------
+
+    function test_acceptRate_onlyGuardian() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, stranger, oracle.GUARDIAN_ROLE()
+            )
+        );
+        vm.prank(stranger);
+        oracle.acceptRate(0, type(uint256).max);
+    }
+
+    function test_acceptRate_recoversFromRealLoss() public {
+        uint256 lossRate = START_RATE * 80 / 100;
+        source.setRate(lossRate);
+        vm.expectRevert();
+        oracle.getPrice(ASSET);
+
+        vm.warp(block.timestamp + 3 hours);
+        vm.prank(guardian);
+        oracle.acceptRate(lossRate - 1e15, lossRate + 1e15);
+
+        assertEq(oracle.referenceRate(), lossRate);
+        assertEq(oracle.referenceTimestamp(), block.timestamp);
+        assertEq(oracle.getPrice(ASSET), lossRate);
+    }
+
+    function test_acceptRate_revertsIfRateMovedOutsideSignedRange() public {
+        uint256 lossRate = START_RATE * 80 / 100;
+        source.setRate(lossRate / 2);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IBoundedRateOracle.RateOutsideAcceptedRange.selector, lossRate / 2, lossRate - 1e15, lossRate + 1e15
+            )
+        );
+        vm.prank(guardian);
+        oracle.acceptRate(lossRate - 1e15, lossRate + 1e15);
+    }
+
+    function test_acceptRate_recoversFromLegitimateJump() public {
+        uint256 jumpRate = START_RATE * 110 / 100;
+        source.setRate(jumpRate);
+        assertLt(oracle.getPrice(ASSET), jumpRate);
+
+        vm.prank(guardian);
+        oracle.acceptRate(jumpRate, jumpRate);
+        assertEq(oracle.getPrice(ASSET), jumpRate);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Configuration
+    // --------------------------------------------------------------------------------------
+
+    function test_setters_onlyConfigRole() public {
+        bytes memory err = abi.encodeWithSelector(
+            IAccessControl.AccessControlUnauthorizedAccount.selector, stranger, oracle.CONFIG_ROLE()
+        );
+        vm.startPrank(stranger);
+        vm.expectRevert(err);
+        oracle.setGrowthRates(UPPER_GROWTH, LOWER_GROWTH);
+        vm.expectRevert(err);
+        oracle.setMargins(MARGIN, MARGIN);
+        vm.expectRevert(err);
+        oracle.setRollInterval(INTERVAL);
+        vm.expectRevert(err);
+        oracle.setBoundActions(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap);
+        vm.stopPrank();
+    }
+
+    function test_setGrowthRates_validates() public {
+        vm.startPrank(configurator);
+        vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
+        oracle.setGrowthRates(10e18 + 1, 0);
+        vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
+        oracle.setGrowthRates(0.02e18, 0.02e18 + 1);
+        vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
+        oracle.setGrowthRates(0.02e18, -10e18 - 1);
+        vm.stopPrank();
+    }
+
+    function test_setGrowthRates_appliesFromNowNotRetroactively() public {
+        vm.warp(block.timestamp + 180 days);
+        uint256 rate = START_RATE * 101 / 100;
+        source.setRate(rate);
+
+        vm.prank(configurator);
+        oracle.setGrowthRates(5e18, -5e18);
+
+        // Re-anchored on the in-band rate, so the huge new rates have had no time to act.
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        assertEq(oracle.referenceRate(), rate);
+        assertEq(upper, rate * 1005 / 1000);
+        assertEq(lower, rate * 995 / 1000);
+
+        IBoundedRateOracle.Config memory cfg = oracle.config();
+        assertEq(cfg.upperGrowthRate, 5e18);
+        assertEq(cfg.lowerGrowthRate, -5e18);
+    }
+
+    function test_setGrowthRates_whileCappedDoesNotReleaseTheCap() public {
+        vm.warp(block.timestamp + 30 days);
+        (, uint256 upperBefore) = oracle.bounds();
+        source.setRate(upperBefore * 2);
+
+        vm.prank(configurator);
+        oracle.setGrowthRates(5e18, LOWER_GROWTH);
+
+        (, uint256 upperAfter) = oracle.bounds();
+        assertLe(upperAfter, upperBefore);
+        assertApproxEqAbs(upperAfter, upperBefore, 2);
+        assertTrue(oracle.isCapped());
+    }
+
+    function testFuzz_configChangeNeverPushesInBandRateOut(
+        uint256 elapsed,
+        uint256 drift,
+        uint256 upperGrowth,
+        int256 lowerGrowth,
+        uint256 upperMargin,
+        uint256 lowerMargin
+    ) public {
+        elapsed = bound(elapsed, 0, 5 * 365 days);
+        vm.warp(block.timestamp + elapsed);
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        source.setRate(bound(drift, lower, upper));
+
+        upperGrowth = bound(upperGrowth, 0, 10e18);
+        lowerGrowth = bound(lowerGrowth, -10e18, int256(upperGrowth));
+        upperMargin = bound(upperMargin, 0, 0.5e18);
+        lowerMargin = bound(lowerMargin, 0, 0.5e18);
+
+        vm.startPrank(configurator);
+        oracle.setGrowthRates(upperGrowth, lowerGrowth);
+        oracle.setMargins(upperMargin, lowerMargin);
+        vm.stopPrank();
+
+        (,,, IBoundedRateOracle.BandState state) = oracle.status();
+        assertEq(uint8(state), uint8(IBoundedRateOracle.BandState.InBand));
+    }
+
+    function test_setMargins_validatesAndApplies() public {
+        vm.startPrank(configurator);
+        vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
+        oracle.setMargins(0.5e18 + 1, MARGIN);
+        vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
+        oracle.setMargins(MARGIN, 0.5e18 + 1);
+
+        oracle.setMargins(0.02e18, 0.01e18);
+        vm.stopPrank();
+
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        assertEq(upper, START_RATE * 102 / 100);
+        assertEq(lower, START_RATE * 99 / 100);
+    }
+
+    function test_setRollInterval_validatesAndApplies() public {
+        vm.startPrank(configurator);
+        vm.expectRevert(IBoundedRateOracle.InvalidRollInterval.selector);
+        oracle.setRollInterval(1 hours - 1);
+        oracle.setRollInterval(7 days);
+        vm.stopPrank();
+
+        vm.warp(block.timestamp + 6 days);
+        source.setRate(START_RATE + 1e14);
+        oracle.updateSnapshot();
+        assertEq(oracle.referenceRate(), START_RATE);
+
+        vm.warp(block.timestamp + 1 days);
+        oracle.updateSnapshot();
+        assertEq(oracle.referenceRate(), START_RATE + 1e14);
+    }
+
+    function test_setBoundActions_switchesBehaviour() public {
+        (uint256 lower, uint256 upper) = oracle.bounds();
+
+        source.setRate(lower - 1);
+        vm.expectRevert();
+        oracle.getPrice(ASSET);
+
+        vm.prank(configurator);
+        oracle.setBoundActions(IBoundedRateOracle.BoundAction.Revert, IBoundedRateOracle.BoundAction.Cap);
+        assertEq(oracle.getPrice(ASSET), lower);
+
+        source.setRate(upper + 1);
+        vm.expectRevert();
+        oracle.getPrice(ASSET);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // Used behind a ResilientOracle-style consumer
+    // --------------------------------------------------------------------------------------
+
+    function test_resilientFlow_mainAgreesWithPivot() public {
+        MockSource pivot = new MockSource(START_RATE);
+        ResilientOracleLike resilient =
+            new ResilientOracleLike(address(oracle), address(pivot), address(0), 1.02e18, 0.98e18);
+        assertEq(resilient.getPrice(ASSET), START_RATE);
+    }
+
+    function test_resilientFlow_updateAssetPriceRollsTheReference() public {
+        MockSource pivot = new MockSource(START_RATE);
+        ResilientOracleLike resilient =
+            new ResilientOracleLike(address(oracle), address(pivot), address(0), 1.02e18, 0.98e18);
+
+        vm.warp(block.timestamp + INTERVAL);
+        source.setRate(START_RATE + 1e14);
+        resilient.updateAssetPrice(ASSET);
+        assertEq(oracle.referenceRate(), START_RATE + 1e14);
+    }
+
+    function test_resilientFlow_breachFallsBackToValidatedFallback() public {
+        MockSource pivot = new MockSource(START_RATE);
+        MockSource fallbackSource = new MockSource(START_RATE + 1e15);
+        ResilientOracleLike resilient =
+            new ResilientOracleLike(address(oracle), address(pivot), address(fallbackSource), 1.02e18, 0.98e18);
+
+        // The wrapped source collapses: the bounded oracle reverts and the consumer uses the fallback.
+        source.setRate(START_RATE / 2);
+        assertEq(resilient.getPrice(ASSET), START_RATE + 1e15);
+    }
+
+    function test_resilientFlow_brokenSourceDoesNotBlockUpdate() public {
+        MockSource pivot = new MockSource(START_RATE);
+        MockSource fallbackSource = new MockSource(START_RATE);
+        ResilientOracleLike resilient =
+            new ResilientOracleLike(address(oracle), address(pivot), address(fallbackSource), 1.02e18, 0.98e18);
+
+        vm.warp(block.timestamp + INTERVAL);
+        source.setBroken(true);
+        resilient.updateAssetPrice(ASSET);
+        assertEq(resilient.getPrice(ASSET), START_RATE);
+    }
+
+    // --------------------------------------------------------------------------------------
+    // ERC-4626 source
+    // --------------------------------------------------------------------------------------
+
+    function test_erc4626Source_endToEnd() public {
+        MockToken token = new MockToken();
+        MockERC4626 vault = new MockERC4626(token);
+        token.mint(address(this), 1000e18);
+        token.approve(address(vault), type(uint256).max);
+        vault.deposit(100e18, address(this));
+
+        ERC4626RateSource rateSource = new ERC4626RateSource();
+        assertEq(rateSource.getPrice(address(vault)), 1e18);
+
+        BoundedRateOracle o = new BoundedRateOracle(
+            address(vault),
+            address(rateSource),
+            admin,
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Revert)
+        );
+        assertEq(o.getPrice(address(vault)), 1e18);
+
+        // A donation doubles the share rate in one block; the oracle caps it at the upper bound.
+        token.transfer(address(vault), 100e18);
+        assertApproxEqAbs(rateSource.getPrice(address(vault)), 2e18, 10);
+        (, uint256 upper) = o.bounds();
+        assertEq(o.getPrice(address(vault)), upper);
+        assertEq(upper, 1.005e18);
+    }
+}
