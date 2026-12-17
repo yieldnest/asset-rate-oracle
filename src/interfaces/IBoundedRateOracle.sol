@@ -54,6 +54,12 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     error InvalidMargins();
     error InvalidRollInterval();
 
+    function initialize(address asset_, address source_, address admin, Config memory config_) external;
+    function asset() external view returns (address);
+    function source() external view returns (IOracle);
+    function referenceRate() external view returns (uint256);
+    function referenceTimestamp() external view returns (uint256);
+    function config() external view returns (Config memory);
     function bounds() external view returns (uint256 lowerBound, uint256 upperBound);
     function sourceRate() external view returns (uint256);
     function status()

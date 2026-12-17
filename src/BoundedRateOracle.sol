@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pragma solidity ^0.8.24;
 
-import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {IOracle} from "./interfaces/IOracle.sol";
@@ -32,7 +32,11 @@ import {IBoundedRateOracle} from "./interfaces/IBoundedRateOracle.sol";
 /// The oracle is unit agnostic: it returns the source's value in the source's own scale. It implements
 /// `getPrice(address)` and `updateSnapshot()` as Venus's `ResilientOracle` expects, so it can be used
 /// there as a main, pivot or fallback oracle.
-contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
+///
+/// The contract is an implementation meant to sit behind a proxy (one proxy per asset). It has no
+/// upgrade logic of its own, so it works behind a transparent or beacon proxy. All state lives in
+/// one ERC-7201 namespaced struct; a new version may only append fields to it.
+contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
     /// @notice Role that changes growth rates, margins, roll interval and bound actions.
     bytes32 public constant CONFIG_ROLE = keccak256("CONFIG_ROLE");
     /// @notice Role that accepts an out-of-band source rate as the new reference.
@@ -47,31 +51,49 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
     /// @notice Shortest roll interval accepted.
     uint256 public constant MIN_ROLL_INTERVAL = 1 hours;
 
-    /// @notice The asset this oracle prices.
-    address public immutable ASSET;
-    /// @notice The wrapped rate source.
-    IOracle public immutable SOURCE;
+    /// @custom:storage-location erc7201:yieldnest.storage.BoundedRateOracle
+    struct OracleStorage {
+        /// The asset this oracle prices.
+        address asset;
+        /// The wrapped rate source.
+        IOracle source;
+        /// Rate the band is anchored on.
+        uint256 referenceRate;
+        /// Time the reference was last set.
+        uint256 referenceTimestamp;
+        Config config;
+    }
 
-    /// @notice Rate the band is anchored on.
-    uint256 public referenceRate;
-    /// @notice Time the reference was last set.
-    uint256 public referenceTimestamp;
+    // keccak256(abi.encode(uint256(keccak256("yieldnest.storage.BoundedRateOracle")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant ORACLE_STORAGE_LOCATION =
+        0xa70eb4045fc5507948a982a045e583dc29752ee08e9d2afc114acebe5a409c00;
 
-    Config private _config;
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
 
-    constructor(address asset, address source, address admin, Config memory config_) {
-        if (asset == address(0) || source == address(0) || admin == address(0)) revert ZeroAddress();
-        ASSET = asset;
-        SOURCE = IOracle(source);
+    /// @notice Sets up a proxy. Anchors the reference on the live source rate.
+    /// @param asset_ The asset this oracle prices.
+    /// @param source_ The wrapped rate source.
+    /// @param admin Receives `DEFAULT_ADMIN_ROLE`; no other role is granted.
+    /// @param config_ Initial configuration.
+    function initialize(address asset_, address source_, address admin, Config memory config_) external initializer {
+        if (asset_ == address(0) || source_ == address(0) || admin == address(0)) revert ZeroAddress();
+        __AccessControl_init();
 
         _validateGrowthRates(config_.upperGrowthRate, config_.lowerGrowthRate);
         _validateMargins(config_.upperMargin, config_.lowerMargin);
         _validateRollInterval(config_.rollInterval);
-        _config = config_;
+
+        OracleStorage storage $ = _getOracleStorage();
+        $.asset = asset_;
+        $.source = IOracle(source_);
+        $.config = config_;
 
         uint256 rate = _sourceRate();
-        referenceRate = rate;
-        referenceTimestamp = block.timestamp;
+        $.referenceRate = rate;
+        $.referenceTimestamp = block.timestamp;
 
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
 
@@ -88,18 +110,19 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
 
     /// @notice Returns the bounded rate of `asset`.
     /// @dev Reverts if the source rate is outside a bound whose action is `Revert`.
-    function getPrice(address asset) external view returns (uint256) {
-        if (asset != ASSET) revert UnsupportedAsset(asset);
+    function getPrice(address asset_) external view returns (uint256) {
+        OracleStorage storage $ = _getOracleStorage();
+        if (asset_ != $.asset) revert UnsupportedAsset(asset_);
 
         uint256 rate = _sourceRate();
         (uint256 lowerBound, uint256 upperBound) = bounds();
 
         if (rate > upperBound) {
-            if (_config.upperAction == BoundAction.Revert) revert RateAboveUpperBound(rate, upperBound);
+            if ($.config.upperAction == BoundAction.Revert) revert RateAboveUpperBound(rate, upperBound);
             return upperBound;
         }
         if (rate < lowerBound) {
-            if (_config.lowerAction == BoundAction.Revert) revert RateBelowLowerBound(rate, lowerBound);
+            if ($.config.lowerAction == BoundAction.Revert) revert RateBelowLowerBound(rate, lowerBound);
             return lowerBound;
         }
         return rate;
@@ -107,7 +130,28 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
 
     /// @notice Current lower and upper bound.
     function bounds() public view returns (uint256 lowerBound, uint256 upperBound) {
-        return _boundsAt(referenceRate, block.timestamp - referenceTimestamp, _config);
+        OracleStorage storage $ = _getOracleStorage();
+        return _boundsAt($.referenceRate, block.timestamp - $.referenceTimestamp, $.config);
+    }
+
+    /// @notice The asset this oracle prices.
+    function asset() external view returns (address) {
+        return _getOracleStorage().asset;
+    }
+
+    /// @notice The wrapped rate source.
+    function source() external view returns (IOracle) {
+        return _getOracleStorage().source;
+    }
+
+    /// @notice Rate the band is anchored on.
+    function referenceRate() external view returns (uint256) {
+        return _getOracleStorage().referenceRate;
+    }
+
+    /// @notice Time the reference was last set.
+    function referenceTimestamp() external view returns (uint256) {
+        return _getOracleStorage().referenceTimestamp;
     }
 
     /// @notice The unbounded rate reported by the source.
@@ -134,7 +178,7 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
 
     /// @notice Current configuration.
     function config() external view returns (Config memory) {
-        return _config;
+        return _getOracleStorage().config;
     }
 
     // ------------------------------------------------------------------------------------------
@@ -144,7 +188,8 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
     /// @notice Rolls the reference forward if `rollInterval` has passed. Anyone can call it.
     /// @dev Does nothing when called early, so it is safe to call before every read.
     function updateSnapshot() external {
-        if (block.timestamp - referenceTimestamp < _config.rollInterval) return;
+        OracleStorage storage $ = _getOracleStorage();
+        if (block.timestamp - $.referenceTimestamp < $.config.rollInterval) return;
         _reanchor();
     }
 
@@ -157,9 +202,10 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
         uint256 rate = _sourceRate();
         if (rate < minRate || rate > maxRate) revert RateOutsideAcceptedRange(rate, minRate, maxRate);
 
-        uint256 oldRate = referenceRate;
-        referenceRate = rate;
-        referenceTimestamp = block.timestamp;
+        OracleStorage storage $ = _getOracleStorage();
+        uint256 oldRate = $.referenceRate;
+        $.referenceRate = rate;
+        $.referenceTimestamp = block.timestamp;
 
         emit RateAccepted(msg.sender, oldRate, rate);
         emit ReferenceUpdated(oldRate, rate, rate, BandState.InBand);
@@ -173,8 +219,8 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
     function setGrowthRates(uint256 upperGrowthRate, int256 lowerGrowthRate) external onlyRole(CONFIG_ROLE) {
         _validateGrowthRates(upperGrowthRate, lowerGrowthRate);
         _reanchor();
-        _config.upperGrowthRate = upperGrowthRate;
-        _config.lowerGrowthRate = lowerGrowthRate;
+        _getOracleStorage().config.upperGrowthRate = upperGrowthRate;
+        _getOracleStorage().config.lowerGrowthRate = lowerGrowthRate;
         emit GrowthRatesUpdated(upperGrowthRate, lowerGrowthRate);
     }
 
@@ -182,22 +228,22 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
     function setMargins(uint256 upperMargin, uint256 lowerMargin) external onlyRole(CONFIG_ROLE) {
         _validateMargins(upperMargin, lowerMargin);
         _reanchor();
-        _config.upperMargin = upperMargin;
-        _config.lowerMargin = lowerMargin;
+        _getOracleStorage().config.upperMargin = upperMargin;
+        _getOracleStorage().config.lowerMargin = lowerMargin;
         emit MarginsUpdated(upperMargin, lowerMargin);
     }
 
     /// @notice Sets the minimum time between permissionless reference rolls.
     function setRollInterval(uint256 rollInterval) external onlyRole(CONFIG_ROLE) {
         _validateRollInterval(rollInterval);
-        _config.rollInterval = rollInterval;
+        _getOracleStorage().config.rollInterval = rollInterval;
         emit RollIntervalUpdated(rollInterval);
     }
 
     /// @notice Sets what happens above the upper bound and below the lower bound.
     function setBoundActions(BoundAction upperAction, BoundAction lowerAction) external onlyRole(CONFIG_ROLE) {
-        _config.upperAction = upperAction;
-        _config.lowerAction = lowerAction;
+        _getOracleStorage().config.upperAction = upperAction;
+        _getOracleStorage().config.lowerAction = lowerAction;
         emit BoundActionsUpdated(upperAction, lowerAction);
     }
 
@@ -209,10 +255,11 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
     /// the rate whose margin lands exactly on the breached bound, so that bound carries on from its
     /// current value and an out-of-band rate is never adopted.
     function _reanchor() internal {
-        Config memory cfg = _config;
+        OracleStorage storage $ = _getOracleStorage();
+        Config memory cfg = $.config;
         uint256 rate = _sourceRate();
-        uint256 oldRate = referenceRate;
-        (uint256 lowerBound, uint256 upperBound) = _boundsAt(oldRate, block.timestamp - referenceTimestamp, cfg);
+        uint256 oldRate = $.referenceRate;
+        (uint256 lowerBound, uint256 upperBound) = _boundsAt(oldRate, block.timestamp - $.referenceTimestamp, cfg);
         BandState state = _state(rate, lowerBound, upperBound);
 
         uint256 newRate;
@@ -225,8 +272,8 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
         }
         if (newRate == 0) newRate = 1;
 
-        referenceRate = newRate;
-        referenceTimestamp = block.timestamp;
+        $.referenceRate = newRate;
+        $.referenceTimestamp = block.timestamp;
         emit ReferenceUpdated(oldRate, newRate, rate, state);
     }
 
@@ -261,8 +308,15 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControl {
     }
 
     function _sourceRate() internal view returns (uint256 rate) {
-        rate = SOURCE.getPrice(ASSET);
+        OracleStorage storage $ = _getOracleStorage();
+        rate = $.source.getPrice($.asset);
         if (rate == 0) revert InvalidSourceRate();
+    }
+
+    function _getOracleStorage() private pure returns (OracleStorage storage $) {
+        assembly {
+            $.slot := ORACLE_STORAGE_LOCATION
+        }
     }
 
     function _validateGrowthRates(uint256 upperGrowthRate, int256 lowerGrowthRate) internal pure {

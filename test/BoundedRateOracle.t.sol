@@ -3,6 +3,13 @@ pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
+import {Initializable} from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {
+    TransparentUpgradeableProxy,
+    ITransparentUpgradeableProxy
+} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 
 import {BoundedRateOracle} from "../src/BoundedRateOracle.sol";
 import {IBoundedRateOracle} from "../src/interfaces/IBoundedRateOracle.sol";
@@ -25,11 +32,14 @@ contract BoundedRateOracleTest is Test {
     uint256 internal constant INTERVAL = 1 days;
 
     MockSource internal source;
+    BoundedRateOracle internal implementation;
     BoundedRateOracle internal oracle;
+    address internal proxyOwner = makeAddr("proxyOwner");
 
     function setUp() public {
         vm.warp(1_800_000_000);
         source = new MockSource(START_RATE);
+        implementation = new BoundedRateOracle();
         oracle = _deploy(_config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Revert));
     }
 
@@ -49,8 +59,17 @@ contract BoundedRateOracleTest is Test {
         });
     }
 
+    /// @dev Deploys a transparent proxy over the shared implementation and initializes it in one call.
+    function _proxy(address asset_, address source_, address admin_, IBoundedRateOracle.Config memory cfg)
+        internal
+        returns (BoundedRateOracle)
+    {
+        bytes memory data = abi.encodeCall(BoundedRateOracle.initialize, (asset_, source_, admin_, cfg));
+        return BoundedRateOracle(address(new TransparentUpgradeableProxy(address(implementation), proxyOwner, data)));
+    }
+
     function _deploy(IBoundedRateOracle.Config memory cfg) internal returns (BoundedRateOracle o) {
-        o = new BoundedRateOracle(ASSET, address(source), admin, cfg);
+        o = _proxy(ASSET, address(source), admin, cfg);
         vm.startPrank(admin);
         o.grantRole(o.CONFIG_ROLE(), configurator);
         o.grantRole(o.GUARDIAN_ROLE(), guardian);
@@ -61,29 +80,29 @@ contract BoundedRateOracleTest is Test {
     // Construction
     // --------------------------------------------------------------------------------------
 
-    function test_constructor_anchorsOnSourceRate() public view {
+    function test_initialize_anchorsOnSourceRate() public view {
         assertEq(oracle.referenceRate(), START_RATE);
         assertEq(oracle.referenceTimestamp(), block.timestamp);
-        assertEq(oracle.ASSET(), ASSET);
-        assertEq(address(oracle.SOURCE()), address(source));
+        assertEq(oracle.asset(), ASSET);
+        assertEq(address(oracle.source()), address(source));
         assertTrue(oracle.hasRole(oracle.DEFAULT_ADMIN_ROLE(), admin));
     }
 
-    function test_constructor_revertsOnZeroAddress() public {
+    function test_initialize_revertsOnZeroAddress() public {
         IBoundedRateOracle.Config memory cfg =
             _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap);
         vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
-        new BoundedRateOracle(address(0), address(source), admin, cfg);
+        _proxy(address(0), address(source), admin, cfg);
         vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
-        new BoundedRateOracle(ASSET, address(0), admin, cfg);
+        _proxy(ASSET, address(0), admin, cfg);
         vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
-        new BoundedRateOracle(ASSET, address(source), address(0), cfg);
+        _proxy(ASSET, address(source), address(0), cfg);
     }
 
-    function test_constructor_revertsOnZeroSourceRate() public {
+    function test_initialize_revertsOnZeroSourceRate() public {
         source.setRate(0);
         vm.expectRevert(IBoundedRateOracle.InvalidSourceRate.selector);
-        new BoundedRateOracle(
+        _proxy(
             ASSET,
             address(source),
             admin,
@@ -91,23 +110,23 @@ contract BoundedRateOracleTest is Test {
         );
     }
 
-    function test_constructor_revertsOnInvalidConfig() public {
+    function test_initialize_revertsOnInvalidConfig() public {
         IBoundedRateOracle.Config memory cfg =
             _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap);
 
         cfg.lowerGrowthRate = int256(UPPER_GROWTH) + 1;
         vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
-        new BoundedRateOracle(ASSET, address(source), admin, cfg);
+        _proxy(ASSET, address(source), admin, cfg);
 
         cfg.lowerGrowthRate = LOWER_GROWTH;
         cfg.upperMargin = 0.5e18 + 1;
         vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
-        new BoundedRateOracle(ASSET, address(source), admin, cfg);
+        _proxy(ASSET, address(source), admin, cfg);
 
         cfg.upperMargin = MARGIN;
         cfg.rollInterval = 1 hours - 1;
         vm.expectRevert(IBoundedRateOracle.InvalidRollInterval.selector);
-        new BoundedRateOracle(ASSET, address(source), admin, cfg);
+        _proxy(ASSET, address(source), admin, cfg);
     }
 
     // --------------------------------------------------------------------------------------
@@ -577,6 +596,85 @@ contract BoundedRateOracleTest is Test {
     // ERC-4626 source
     // --------------------------------------------------------------------------------------
 
+    // --------------------------------------------------------------------------------------
+    // Proxy and upgrades
+    // --------------------------------------------------------------------------------------
+
+    function test_storageLocation_matchesErc7201Formula() public view {
+        bytes32 expected = keccak256(abi.encode(uint256(keccak256("yieldnest.storage.BoundedRateOracle")) - 1))
+            & ~bytes32(uint256(0xff));
+        // referenceRate is the third slot of the namespaced struct.
+        assertEq(uint256(vm.load(address(oracle), bytes32(uint256(expected) + 2))), START_RATE);
+        assertEq(address(uint160(uint256(vm.load(address(oracle), expected)))), ASSET);
+    }
+
+    function test_implementation_cannotBeInitialized() public {
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        implementation.initialize(
+            ASSET,
+            address(source),
+            admin,
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap)
+        );
+    }
+
+    function test_proxy_cannotBeInitializedTwice() public {
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        oracle.initialize(
+            ASSET,
+            address(source),
+            address(this),
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap)
+        );
+    }
+
+    function test_proxies_shareImplementationButNotState() public {
+        MockSource other = new MockSource(2e18);
+        BoundedRateOracle o = _proxy(
+            address(0xB0B),
+            address(other),
+            admin,
+            _config(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Cap)
+        );
+        assertEq(o.asset(), address(0xB0B));
+        assertEq(o.referenceRate(), 2e18);
+        assertEq(oracle.asset(), ASSET);
+        assertEq(oracle.referenceRate(), START_RATE);
+    }
+
+    function test_upgrade_keepsStateAndRoles() public {
+        // Move state away from the initial values first.
+        source.setRate(START_RATE + 1e15);
+        vm.warp(block.timestamp + INTERVAL);
+        oracle.updateSnapshot();
+        vm.prank(configurator);
+        oracle.setGrowthRates(0.08e18, -0.01e18);
+
+        uint256 refRate = oracle.referenceRate();
+        uint256 refTime = oracle.referenceTimestamp();
+        bytes32 cfgHash = keccak256(abi.encode(oracle.config()));
+
+        ProxyAdmin proxyAdmin = ProxyAdmin(address(uint160(uint256(vm.load(address(oracle), ERC1967Utils.ADMIN_SLOT)))));
+        BoundedRateOracleV2Mock v2 = new BoundedRateOracleV2Mock();
+
+        vm.expectRevert();
+        proxyAdmin.upgradeAndCall(ITransparentUpgradeableProxy(address(oracle)), address(v2), "");
+
+        vm.prank(proxyOwner);
+        proxyAdmin.upgradeAndCall(ITransparentUpgradeableProxy(address(oracle)), address(v2), "");
+
+        assertEq(BoundedRateOracleV2Mock(address(oracle)).version(), 2);
+        assertEq(oracle.asset(), ASSET);
+        assertEq(address(oracle.source()), address(source));
+        assertEq(oracle.referenceRate(), refRate);
+        assertEq(oracle.referenceTimestamp(), refTime);
+        assertEq(keccak256(abi.encode(oracle.config())), cfgHash);
+        assertTrue(oracle.hasRole(oracle.DEFAULT_ADMIN_ROLE(), admin));
+        assertTrue(oracle.hasRole(oracle.CONFIG_ROLE(), configurator));
+        assertTrue(oracle.hasRole(oracle.GUARDIAN_ROLE(), guardian));
+        assertEq(oracle.getPrice(ASSET), START_RATE + 1e15);
+    }
+
     function test_erc4626Source_endToEnd() public {
         MockToken token = new MockToken();
         MockERC4626 vault = new MockERC4626(token);
@@ -587,7 +685,7 @@ contract BoundedRateOracleTest is Test {
         ERC4626RateSource rateSource = new ERC4626RateSource();
         assertEq(rateSource.getPrice(address(vault)), 1e18);
 
-        BoundedRateOracle o = new BoundedRateOracle(
+        BoundedRateOracle o = _proxy(
             address(vault),
             address(rateSource),
             admin,
@@ -601,5 +699,12 @@ contract BoundedRateOracleTest is Test {
         (, uint256 upper) = o.bounds();
         assertEq(o.getPrice(address(vault)), upper);
         assertEq(upper, 1.005e18);
+    }
+}
+
+/// @dev Stand-in for a later version: same storage, one new function.
+contract BoundedRateOracleV2Mock is BoundedRateOracle {
+    function version() external pure returns (uint256) {
+        return 2;
     }
 }

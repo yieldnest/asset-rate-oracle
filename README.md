@@ -47,7 +47,7 @@ When the source rate has really moved outside the band, after a real loss or a l
 3. The guardian calls `acceptRate(minRate, maxRate)` with a tight range around the reviewed rate. If the rate has moved again, the call reverts and nothing changes.
 4. The reference is now the accepted rate, and the band restarts from it.
 
-If the source itself is broken, replace the oracle: the source address is immutable.
+If the source itself is broken, the fix is a proxy upgrade: the source address has no setter, and the parameter setters read the source, so they fail while it is broken.
 
 ## Controls
 
@@ -59,7 +59,15 @@ If the source itself is broken, replace the oracle: the source address is immuta
 | `setBoundActions(upper, lower)` | `CONFIG_ROLE` | `Cap` or `Revert` per side |
 | `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Live rate must be inside the range |
 
-The constructor grants only `DEFAULT_ADMIN_ROLE`, to the admin address. The admin grants the other two roles. Put `CONFIG_ROLE` behind a timelock if parameter changes should be delayed.
+`initialize` grants only `DEFAULT_ADMIN_ROLE`, to the admin address. The admin grants the other two roles. Put `CONFIG_ROLE` behind a timelock if parameter changes should be delayed.
+
+## Deployment and upgrades
+
+`BoundedRateOracle` is an implementation contract. Deploy it once, then deploy one proxy per asset and pass the `initialize(asset, source, admin, config)` call as the proxy's init data, so deployment and initialisation happen in one transaction. The implementation's own initialiser is disabled.
+
+- The contract has no upgrade logic of its own, so it works behind a transparent proxy (what the tests use) or a beacon proxy. The power to upgrade sits with the proxy admin's owner, separate from the three roles above. Whoever holds it can change any behaviour, so it should be a timelock or multisig.
+- All state lives in one ERC-7201 namespaced struct (`yieldnest.storage.BoundedRateOracle`). A new version may only append fields to that struct.
+- `initialize` reads the source, so the source must already return a non-zero rate for the asset.
 
 ## Using it with Venus's ResilientOracle
 
