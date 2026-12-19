@@ -29,6 +29,8 @@ import {IBoundedRateOracle} from "./interfaces/IBoundedRateOracle.sol";
 ///    recovery path after a real loss or a legitimate jump.
 ///  - Any change to growth rates or margins re-anchors first, so new parameters only apply from now.
 ///
+/// Replacing the source (`setSource`) does not move the reference.
+///
 /// The oracle is unit agnostic: it returns the source's value in the source's own scale. It implements
 /// `getPrice(address)` and `updateSnapshot()` as Venus's `ResilientOracle` expects, so it can be used
 /// there as a main, pivot or fallback oracle.
@@ -41,6 +43,8 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
     bytes32 public constant CONFIG_ROLE = keccak256("CONFIG_ROLE");
     /// @notice Role that accepts an out-of-band source rate as the new reference.
     bytes32 public constant GUARDIAN_ROLE = keccak256("GUARDIAN_ROLE");
+    /// @notice Role that replaces the wrapped rate source.
+    bytes32 public constant SOURCE_MANAGER_ROLE = keccak256("SOURCE_MANAGER_ROLE");
 
     uint256 public constant ONE = 1e18;
     uint256 public constant YEAR = 365 days;
@@ -238,6 +242,25 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
         _validateRollInterval(rollInterval);
         _getOracleStorage().config.rollInterval = rollInterval;
         emit RollIntervalUpdated(rollInterval);
+    }
+
+    /// @notice Replaces the wrapped rate source.
+    /// @dev The old source is not read, so this works while it is broken. The reference and the band
+    /// are left untouched: the new source is held to the existing band from the first read, so a swap
+    /// cannot be used to jump the rate. If the new source legitimately reports a rate outside the band,
+    /// the guardian adopts it afterwards with `acceptRate`.
+    /// @param newSource The new rate source. It must already report a non-zero rate for the asset.
+    function setSource(address newSource) external onlyRole(SOURCE_MANAGER_ROLE) {
+        if (newSource == address(0)) revert ZeroAddress();
+        OracleStorage storage $ = _getOracleStorage();
+        address oldSource = address($.source);
+        if (newSource == oldSource) revert SourceUnchanged();
+
+        $.source = IOracle(newSource);
+        uint256 rate = _sourceRate();
+        (uint256 lowerBound, uint256 upperBound) = bounds();
+
+        emit SourceUpdated(oldSource, newSource, rate, _state(rate, lowerBound, upperBound));
     }
 
     /// @notice Sets what happens above the upper bound and below the lower bound.

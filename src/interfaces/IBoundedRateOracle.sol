@@ -43,6 +43,9 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     event MarginsUpdated(uint256 upperMargin, uint256 lowerMargin);
     event RollIntervalUpdated(uint256 rollInterval);
     event BoundActionsUpdated(BoundAction upperAction, BoundAction lowerAction);
+    /// @param sourceRate Rate the new source reports at the time of the swap.
+    /// @param state Where that rate sits relative to the unchanged band.
+    event SourceUpdated(address indexed oldSource, address indexed newSource, uint256 sourceRate, BandState state);
 
     error ZeroAddress();
     error UnsupportedAsset(address asset);
@@ -53,6 +56,7 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     error InvalidGrowthRates();
     error InvalidMargins();
     error InvalidRollInterval();
+    error SourceUnchanged();
 
     function initialize(address asset_, address source_, address admin, Config memory config_) external;
     function asset() external view returns (address);
@@ -71,4 +75,5 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     function setMargins(uint256 upperMargin, uint256 lowerMargin) external;
     function setRollInterval(uint256 rollInterval) external;
     function setBoundActions(BoundAction upperAction, BoundAction lowerAction) external;
+    function setSource(address newSource) external;
 }

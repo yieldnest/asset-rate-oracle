@@ -22,6 +22,7 @@ contract BoundedRateOracleTest is Test {
     address internal constant ASSET = address(0xA55E7);
     address internal admin = makeAddr("admin");
     address internal configurator = makeAddr("configurator");
+    address internal sourceManager = makeAddr("sourceManager");
     address internal guardian = makeAddr("guardian");
     address internal stranger = makeAddr("stranger");
 
@@ -72,6 +73,7 @@ contract BoundedRateOracleTest is Test {
         o = _proxy(ASSET, address(source), admin, cfg);
         vm.startPrank(admin);
         o.grantRole(o.CONFIG_ROLE(), configurator);
+        o.grantRole(o.SOURCE_MANAGER_ROLE(), sourceManager);
         o.grantRole(o.GUARDIAN_ROLE(), guardian);
         vm.stopPrank();
     }
@@ -597,6 +599,123 @@ contract BoundedRateOracleTest is Test {
     // --------------------------------------------------------------------------------------
 
     // --------------------------------------------------------------------------------------
+    // Source replacement
+    // --------------------------------------------------------------------------------------
+
+    function test_setSource_onlySourceManager() public {
+        MockSource other = new MockSource(START_RATE);
+        address[3] memory callers = [stranger, configurator, guardian];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    IAccessControl.AccessControlUnauthorizedAccount.selector, callers[i], oracle.SOURCE_MANAGER_ROLE()
+                )
+            );
+            vm.prank(callers[i]);
+            oracle.setSource(address(other));
+        }
+    }
+
+    function test_setSource_validates() public {
+        vm.startPrank(sourceManager);
+        vm.expectRevert(IBoundedRateOracle.ZeroAddress.selector);
+        oracle.setSource(address(0));
+
+        vm.expectRevert(IBoundedRateOracle.SourceUnchanged.selector);
+        oracle.setSource(address(source));
+
+        MockSource zero = new MockSource(0);
+        vm.expectRevert(IBoundedRateOracle.InvalidSourceRate.selector);
+        oracle.setSource(address(zero));
+
+        MockSource down = new MockSource(START_RATE);
+        down.setBroken(true);
+        vm.expectRevert("source down");
+        oracle.setSource(address(down));
+        vm.stopPrank();
+
+        assertEq(address(oracle.source()), address(source));
+    }
+
+    function test_setSource_inBandKeepsReferenceAndReadsNewSource() public {
+        vm.warp(block.timestamp + 12 hours);
+        uint256 refRate = oracle.referenceRate();
+        uint256 refTime = oracle.referenceTimestamp();
+        (uint256 lowerBefore, uint256 upperBefore) = oracle.bounds();
+
+        MockSource other = new MockSource(START_RATE + 2e15);
+        vm.expectEmit(true, true, false, true, address(oracle));
+        emit IBoundedRateOracle.SourceUpdated(
+            address(source), address(other), START_RATE + 2e15, IBoundedRateOracle.BandState.InBand
+        );
+        vm.prank(sourceManager);
+        oracle.setSource(address(other));
+
+        assertEq(address(oracle.source()), address(other));
+        assertEq(oracle.referenceRate(), refRate);
+        assertEq(oracle.referenceTimestamp(), refTime);
+        (uint256 lowerAfter, uint256 upperAfter) = oracle.bounds();
+        assertEq(lowerAfter, lowerBefore);
+        assertEq(upperAfter, upperBefore);
+        assertEq(oracle.getPrice(ASSET), START_RATE + 2e15);
+
+        // The old source no longer has any effect.
+        source.setRate(START_RATE * 2);
+        assertEq(oracle.getPrice(ASSET), START_RATE + 2e15);
+    }
+
+    function test_setSource_cannotBeUsedToJumpTheRate() public {
+        (, uint256 upper) = oracle.bounds();
+        MockSource high = new MockSource(START_RATE * 2);
+        vm.prank(sourceManager);
+        oracle.setSource(address(high));
+
+        // The new source is held to the existing band: capped above...
+        assertEq(oracle.getPrice(ASSET), upper);
+
+        // ...and a roll does not adopt its rate.
+        vm.warp(block.timestamp + INTERVAL);
+        oracle.updateSnapshot();
+        assertLt(oracle.getPrice(ASSET), START_RATE * 101 / 100);
+
+        // Only the guardian can adopt it.
+        vm.prank(guardian);
+        oracle.acceptRate(START_RATE * 2, START_RATE * 2);
+        assertEq(oracle.getPrice(ASSET), START_RATE * 2);
+    }
+
+    function test_setSource_belowBandRevertsReadsUntilAccepted() public {
+        MockSource low = new MockSource(START_RATE * 90 / 100);
+        vm.prank(sourceManager);
+        oracle.setSource(address(low));
+
+        (uint256 lower,) = oracle.bounds();
+        vm.expectRevert(
+            abi.encodeWithSelector(IBoundedRateOracle.RateBelowLowerBound.selector, START_RATE * 90 / 100, lower)
+        );
+        oracle.getPrice(ASSET);
+
+        vm.prank(guardian);
+        oracle.acceptRate(START_RATE * 90 / 100, START_RATE * 90 / 100);
+        assertEq(oracle.getPrice(ASSET), START_RATE * 90 / 100);
+    }
+
+    function test_setSource_worksWhileOldSourceIsBroken() public {
+        source.setBroken(true);
+        vm.expectRevert("source down");
+        oracle.getPrice(ASSET);
+
+        MockSource other = new MockSource(START_RATE + 1e15);
+        vm.prank(sourceManager);
+        oracle.setSource(address(other));
+        assertEq(oracle.getPrice(ASSET), START_RATE + 1e15);
+
+        // Setters that read the source work again.
+        vm.prank(configurator);
+        oracle.setGrowthRates(0.05e18, 0);
+    }
+
+    // --------------------------------------------------------------------------------------
     // Proxy and upgrades
     // --------------------------------------------------------------------------------------
 
@@ -672,6 +791,7 @@ contract BoundedRateOracleTest is Test {
         assertTrue(oracle.hasRole(oracle.DEFAULT_ADMIN_ROLE(), admin));
         assertTrue(oracle.hasRole(oracle.CONFIG_ROLE(), configurator));
         assertTrue(oracle.hasRole(oracle.GUARDIAN_ROLE(), guardian));
+        assertTrue(oracle.hasRole(oracle.SOURCE_MANAGER_ROLE(), sourceManager));
         assertEq(oracle.getPrice(ASSET), START_RATE + 1e15);
     }
 

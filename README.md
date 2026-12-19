@@ -47,7 +47,7 @@ When the source rate has really moved outside the band, after a real loss or a l
 3. The guardian calls `acceptRate(minRate, maxRate)` with a tight range around the reviewed rate. If the rate has moved again, the call reverts and nothing changes.
 4. The reference is now the accepted rate, and the band restarts from it.
 
-If the source itself is broken, the fix is a proxy upgrade: the source address has no setter, and the parameter setters read the source, so they fail while it is broken.
+If the source itself is broken, the source manager replaces it with `setSource(newSource)`. The old source is not read, so the call works during an outage. Until then the parameter setters fail, because they read the source. The swap leaves the reference and the band untouched, so the new source is held to the existing band from its first read and a swap cannot be used to jump the rate. If the new source legitimately reports a rate outside the band, the guardian adopts it afterwards with `acceptRate`.
 
 ## Controls
 
@@ -58,8 +58,9 @@ If the source itself is broken, the fix is a proxy upgrade: the source address h
 | `setRollInterval(seconds)` | `CONFIG_ROLE` | At least 1 hour |
 | `setBoundActions(upper, lower)` | `CONFIG_ROLE` | `Cap` or `Revert` per side |
 | `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Live rate must be inside the range |
+| `setSource(newSource)` | `SOURCE_MANAGER_ROLE` | Non-zero, different from the current source, and already reporting a non-zero rate for the asset |
 
-`initialize` grants only `DEFAULT_ADMIN_ROLE`, to the admin address. The admin grants the other two roles. Put `CONFIG_ROLE` behind a timelock if parameter changes should be delayed.
+`initialize` grants only `DEFAULT_ADMIN_ROLE`, to the admin address. The admin grants the other three roles. Put `CONFIG_ROLE` behind a timelock if parameter changes should be delayed. `SOURCE_MANAGER_ROLE` replaces what the band is protecting, so it should sit behind a timelock or multisig.
 
 ## Deployment and upgrades
 
