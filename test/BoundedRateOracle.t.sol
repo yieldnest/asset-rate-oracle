@@ -695,6 +695,47 @@ contract BoundedRateOracleTest is Test {
         assertEq(oracle.referenceRate(), START_RATE + 1e14);
     }
 
+    function test_ignoreUpperKeepsLowerRevertAndFreezesSnapshot() public {
+        BoundedRateOracle o =
+            _deploy(_config(IBoundedRateOracle.BoundAction.Ignore, IBoundedRateOracle.BoundAction.Revert));
+        uint256 previous = o.referenceTimestamp();
+        vm.warp(block.timestamp + INTERVAL);
+        (uint256 lower, uint256 upper) = o.bounds();
+        source.setRate(upper + 1);
+        assertEq(o.getPrice(ASSET), upper + 1);
+        assertTrue(o.isCapped());
+        o.updateSnapshot();
+        assertEq(o.referenceTimestamp(), previous);
+
+        source.setRate(lower - 1);
+        vm.expectRevert(abi.encodeWithSelector(IBoundedRateOracle.RateBelowLowerBound.selector, lower - 1, lower));
+        o.getPrice(ASSET);
+    }
+
+    function test_ignoreLowerKeepsUpperCapAndReportsBreach() public {
+        vm.prank(configurator);
+        oracle.setBoundActions(IBoundedRateOracle.BoundAction.Cap, IBoundedRateOracle.BoundAction.Ignore);
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        source.setRate(lower - 1);
+        assertEq(oracle.getPrice(ASSET), lower - 1);
+        (,,, IBoundedRateOracle.BandState state) = oracle.status();
+        assertEq(uint8(state), uint8(IBoundedRateOracle.BandState.BelowLower));
+        source.setRate(upper + 1);
+        assertEq(oracle.getPrice(ASSET), upper);
+    }
+
+    function test_ignoreBothStillValidatesSource() public {
+        vm.prank(configurator);
+        oracle.setBoundActions(IBoundedRateOracle.BoundAction.Ignore, IBoundedRateOracle.BoundAction.Ignore);
+        source.setRate(1);
+        assertEq(oracle.getPrice(ASSET), 1);
+        source.setRate(START_RATE * 2);
+        assertEq(oracle.getPrice(ASSET), START_RATE * 2);
+        source.setRate(0);
+        vm.expectRevert(IBoundedRateOracle.InvalidSourceRate.selector);
+        oracle.getPrice(ASSET);
+    }
+
     function test_setBoundActions_switchesBehaviour() public {
         (uint256 lower, uint256 upper) = oracle.bounds();
 

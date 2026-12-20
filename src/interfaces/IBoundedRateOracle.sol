@@ -10,7 +10,8 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     /// @notice What to do when the source rate is outside a bound.
     enum BoundAction {
         Cap, // return the bound in place of the source rate
-        Revert // revert the read
+        Revert, // revert the read
+        Ignore // return the source rate while retaining breach detection
     }
 
     /// @notice Where the source rate sits relative to the band.

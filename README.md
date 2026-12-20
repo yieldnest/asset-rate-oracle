@@ -6,7 +6,7 @@ Bounded rate oracle for YieldNest vault assets priced against a base asset (ETH,
 
 ## What it does
 
-`BoundedRateOracle` wraps one rate source for one asset and only trusts it inside a band that grows over time. Each bound has its own starting value. Both use the same checkpoint time.
+`BoundedRateOracle` wraps one rate source for one asset and applies a configurable action when the rate leaves a time-dependent band. Each bound has its own starting value. Both use the same checkpoint time.
 
 ```
 upper(t) = upperAnchor × (1 + upperGrowthRate × elapsed / 1 year)
@@ -33,6 +33,9 @@ Each side is configured independently with a `BoundAction`:
 |---|---|---|
 | `Cap` | Returns the upper bound | Returns the lower bound |
 | `Revert` | Reverts with `RateAboveUpperBound` | Reverts with `RateBelowLowerBound` |
+| `Ignore` | Returns the source rate | Returns the source rate |
+
+`Ignore` affects only `getPrice()`. Breaches still freeze snapshots, `status()` still reports either breach, and `isCapped()` still signals an upper breach. A zero or reverting source still fails the read.
 
 A revert clears by itself once the source rate is back inside the band. `status()` reports the source rate, both bounds and the band state without reverting, for monitoring.
 
@@ -67,7 +70,7 @@ If the source itself is broken, the source manager replaces it with `setSource(n
 | `setGrowthRates(upper, lower)` | `CONFIG_ROLE` | Each at most 10,000% a year in absolute value; lower must not exceed upper |
 | `setMargins(upper, lower)` | `CONFIG_ROLE` | Each at most 100%. A 100% lower margin allows a zero floor on reset |
 | `setRollInterval(seconds)` | `CONFIG_ROLE` | Any interval, including zero for same-block snapshots |
-| `setBoundActions(upper, lower)` | `CONFIG_ROLE` | `Cap` or `Revert` per side |
+| `setBoundActions(upper, lower)` | `CONFIG_ROLE` | `Cap`, `Revert` or `Ignore` per side |
 | `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Live rate must be inside the range |
 | `setSource(newSource)` | `SOURCE_MANAGER_ROLE` | Non-zero, different from the current source, and already reporting a non-zero rate for the asset |
 

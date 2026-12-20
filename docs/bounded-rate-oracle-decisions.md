@@ -15,7 +15,7 @@ Store both anchors with one checkpoint time. Round the floor up and the ceiling 
 
 ## 2. Breaches
 
-While the source is outside the band, ordinary snapshots leave both references and their growth start times unchanged. Both bounds continue to accrue growth. Configure each side independently to return the breached bound (`Cap`) or revert the read (`Revert`). Normal operation resumes automatically when the live rate is back inside the band.
+While the source is outside the band, ordinary snapshots leave both references and their growth start times unchanged. Both bounds continue to accrue growth. Configure each side independently to return the breached bound (`Cap`), revert the read (`Revert`) or return the live rate (`Ignore`). These actions only affect price reads. Normal operation resumes automatically when the live rate is back inside the band.
 
 ## 3. Growth
 

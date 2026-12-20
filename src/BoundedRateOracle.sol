@@ -96,7 +96,7 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
     // Reads
     // ------------------------------------------------------------------------------------------
 
-    /// @notice Returns the bounded rate of `asset`.
+    /// @notice Returns the rate of `asset` according to the configured bound actions.
     /// @dev Reverts if the source rate is outside a bound whose action is `Revert`.
     function getPrice(address asset_) external view returns (uint256) {
         OracleStorage storage $ = _getOracleStorage();
@@ -106,12 +106,14 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
         (uint256 lowerBound, uint256 upperBound) = bounds();
 
         if (rate > upperBound) {
-            if ($.config.upperAction == BoundAction.Revert) revert RateAboveUpperBound(rate, upperBound);
-            return upperBound;
+            BoundAction action = $.config.upperAction;
+            if (action == BoundAction.Revert) revert RateAboveUpperBound(rate, upperBound);
+            return action == BoundAction.Ignore ? rate : upperBound;
         }
         if (rate < lowerBound) {
-            if ($.config.lowerAction == BoundAction.Revert) revert RateBelowLowerBound(rate, lowerBound);
-            return lowerBound;
+            BoundAction action = $.config.lowerAction;
+            if (action == BoundAction.Revert) revert RateBelowLowerBound(rate, lowerBound);
+            return action == BoundAction.Ignore ? rate : lowerBound;
         }
         return rate;
     }
