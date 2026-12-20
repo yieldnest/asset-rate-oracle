@@ -122,14 +122,18 @@ contract BoundedRateOracleTest is Test {
         _proxy(ASSET, address(source), admin, cfg);
 
         cfg.lowerGrowthRate = LOWER_GROWTH;
-        cfg.upperMargin = 0.5e18 + 1;
+        cfg.upperMargin = 1e18 + 1;
         vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
         _proxy(ASSET, address(source), admin, cfg);
+    }
 
-        cfg.upperMargin = MARGIN;
-        cfg.rollInterval = 1 hours - 1;
-        vm.expectRevert(IBoundedRateOracle.InvalidRollInterval.selector);
-        _proxy(ASSET, address(source), admin, cfg);
+    function test_initialize_zeroIntervalAllowsSameBlockSnapshot() public {
+        IBoundedRateOracle.Config memory cfg = oracle.config();
+        cfg.rollInterval = 0;
+        BoundedRateOracle o = _deploy(cfg);
+        source.setRate(START_RATE + 1e14);
+        o.updateSnapshot();
+        assertEq(o.referenceRate(), START_RATE + 1e14);
     }
 
     // --------------------------------------------------------------------------------------
@@ -173,10 +177,10 @@ contract BoundedRateOracleTest is Test {
         uint256 elapsed
     ) public {
         rate = bound(rate, 1, 1e30);
-        upperGrowth = bound(upperGrowth, 0, 10e18);
-        lowerGrowth = bound(lowerGrowth, -10e18, SafeCast.toInt256(upperGrowth));
-        upperMargin = bound(upperMargin, 0, 0.5e18);
-        lowerMargin = bound(lowerMargin, 0, 0.5e18);
+        upperGrowth = bound(upperGrowth, 0, 100e18);
+        lowerGrowth = bound(lowerGrowth, -100e18, SafeCast.toInt256(upperGrowth));
+        upperMargin = bound(upperMargin, 0, 1e18);
+        lowerMargin = bound(lowerMargin, 0, 1e18);
         elapsed = bound(elapsed, 0, 50 * 365 days);
 
         source.setRate(rate);
@@ -393,7 +397,7 @@ contract BoundedRateOracleTest is Test {
     }
 
     function testFuzz_snapshotSequence(uint256 seed, int256 growth) public {
-        growth = bound(growth, -10e18, SafeCast.toInt256(UPPER_GROWTH));
+        growth = bound(growth, -100e18, SafeCast.toInt256(UPPER_GROWTH));
         vm.prank(configurator);
         oracle.setGrowthRates(UPPER_GROWTH, growth);
         for (uint256 i; i < 12; ++i) {
@@ -549,14 +553,40 @@ contract BoundedRateOracleTest is Test {
         vm.stopPrank();
     }
 
+    function test_maxGrowthAndMargins() public {
+        IBoundedRateOracle.Config memory cfg = oracle.config();
+        cfg.upperGrowthRate = 100e18;
+        cfg.lowerGrowthRate = -100e18;
+        cfg.upperMargin = 1e18;
+        cfg.lowerMargin = 1e18;
+        BoundedRateOracle o = _deploy(cfg);
+        (uint256 low, uint256 high) = o.bounds();
+        assertEq(low, 0);
+        assertEq(high, 2 * START_RATE);
+        vm.warp(block.timestamp + 365 days);
+        (low, high) = o.bounds();
+        assertEq(low, 0);
+        assertEq(high, 202 * START_RATE);
+
+        vm.startPrank(configurator);
+        oracle.setGrowthRates(100e18, 100e18);
+        oracle.setMargins(1e18, 1e18);
+        vm.stopPrank();
+        (low, high) = oracle.bounds();
+        vm.warp(block.timestamp + 365 days);
+        (uint256 grownLow, uint256 grownHigh) = oracle.bounds();
+        assertEq(grownLow, low * 101);
+        assertEq(grownHigh, high * 101);
+    }
+
     function test_setGrowthRates_validates() public {
         vm.startPrank(configurator);
         vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
-        oracle.setGrowthRates(10e18 + 1, 0);
+        oracle.setGrowthRates(100e18 + 1, 0);
         vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
         oracle.setGrowthRates(0.02e18, 0.02e18 + 1);
         vm.expectRevert(IBoundedRateOracle.InvalidGrowthRates.selector);
-        oracle.setGrowthRates(0.02e18, -10e18 - 1);
+        oracle.setGrowthRates(0.02e18, -100e18 - 1);
         vm.stopPrank();
     }
 
@@ -609,10 +639,10 @@ contract BoundedRateOracleTest is Test {
         (uint256 lower, uint256 upper) = oracle.bounds();
         source.setRate(bound(drift, lower, upper));
 
-        upperGrowth = bound(upperGrowth, 0, 10e18);
-        lowerGrowth = bound(lowerGrowth, -10e18, SafeCast.toInt256(upperGrowth));
-        upperMargin = bound(upperMargin, 0, 0.5e18);
-        lowerMargin = bound(lowerMargin, 0, 0.5e18);
+        upperGrowth = bound(upperGrowth, 0, 100e18);
+        lowerGrowth = bound(lowerGrowth, -100e18, SafeCast.toInt256(upperGrowth));
+        upperMargin = bound(upperMargin, 0, 1e18);
+        lowerMargin = bound(lowerMargin, 0, 1e18);
 
         vm.startPrank(configurator);
         oracle.setGrowthRates(upperGrowth, lowerGrowth);
@@ -626,9 +656,9 @@ contract BoundedRateOracleTest is Test {
     function test_setMargins_validatesAndApplies() public {
         vm.startPrank(configurator);
         vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
-        oracle.setMargins(0.5e18 + 1, MARGIN);
+        oracle.setMargins(1e18 + 1, MARGIN);
         vm.expectRevert(IBoundedRateOracle.InvalidMargins.selector);
-        oracle.setMargins(MARGIN, 0.5e18 + 1);
+        oracle.setMargins(MARGIN, 1e18 + 1);
 
         oracle.setMargins(0.02e18, 0.01e18);
         vm.stopPrank();
@@ -643,12 +673,17 @@ contract BoundedRateOracleTest is Test {
         assertEq(lower, START_RATE * 99 / 100);
     }
 
-    function test_setRollInterval_validatesAndApplies() public {
-        vm.startPrank(configurator);
-        vm.expectRevert(IBoundedRateOracle.InvalidRollInterval.selector);
-        oracle.setRollInterval(1 hours - 1);
+    function test_setRollInterval_allowsZero() public {
+        vm.prank(configurator);
+        oracle.setRollInterval(0);
+        source.setRate(START_RATE + 1e14);
+        oracle.updateSnapshot();
+        assertEq(oracle.referenceRate(), START_RATE + 1e14);
+    }
+
+    function test_setRollInterval_enforcesConfiguredDelay() public {
+        vm.prank(configurator);
         oracle.setRollInterval(7 days);
-        vm.stopPrank();
 
         vm.warp(block.timestamp + 6 days);
         source.setRate(START_RATE + 1e14);

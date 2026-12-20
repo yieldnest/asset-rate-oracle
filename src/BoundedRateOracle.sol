@@ -34,12 +34,10 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
 
     uint256 public constant ONE = 1e18;
     uint256 public constant YEAR = 365 days;
-    /// @notice Largest absolute yearly growth rate accepted for either bound (1000% per year).
-    uint256 public constant MAX_GROWTH_RATE = 10e18;
-    /// @notice Largest margin accepted for either side (50%).
-    uint256 public constant MAX_MARGIN = 0.5e18;
-    /// @notice Shortest roll interval accepted.
-    uint256 public constant MIN_ROLL_INTERVAL = 1 hours;
+    /// @notice Largest absolute yearly growth rate accepted for either bound (10,000% per year).
+    uint256 public constant MAX_GROWTH_RATE = 100e18;
+    /// @notice Largest margin accepted for either side (100%).
+    uint256 public constant MAX_MARGIN = 1e18;
 
     /// @custom:storage-location erc7201:yieldnest.storage.BoundedRateOracle
     struct OracleStorage {
@@ -76,7 +74,6 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
 
         _validateGrowthRates(config_.upperGrowthRate, config_.lowerGrowthRate);
         _validateMargins(config_.upperMargin, config_.lowerMargin);
-        _validateRollInterval(config_.rollInterval);
 
         OracleStorage storage $ = _getOracleStorage();
         $.asset = asset_;
@@ -239,9 +236,8 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
         emit MarginsUpdated(upperMargin, lowerMargin);
     }
 
-    /// @notice Sets the minimum time between permissionless reference rolls.
+    /// @notice Sets the time between permissionless rolls. Zero allows same-block rolls.
     function setRollInterval(uint256 rollInterval) external onlyRole(CONFIG_ROLE) {
-        _validateRollInterval(rollInterval);
         _getOracleStorage().config.rollInterval = rollInterval;
         emit RollIntervalUpdated(rollInterval);
     }
@@ -341,7 +337,7 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
 
     function _validateGrowthRates(uint256 upperGrowthRate, int256 lowerGrowthRate) internal pure {
         if (upperGrowthRate > MAX_GROWTH_RATE) revert InvalidGrowthRates();
-        // Both casts are safe: MAX_GROWTH_RATE and upperGrowthRate are at most 10e18 here.
+        // Both casts are safe: MAX_GROWTH_RATE and upperGrowthRate are at most 100e18 here.
         // forge-lint: disable-next-line(unsafe-typecast)
         if (lowerGrowthRate < -int256(MAX_GROWTH_RATE)) revert InvalidGrowthRates();
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -350,9 +346,5 @@ contract BoundedRateOracle is IBoundedRateOracle, AccessControlUpgradeable {
 
     function _validateMargins(uint256 upperMargin, uint256 lowerMargin) internal pure {
         if (upperMargin > MAX_MARGIN || lowerMargin > MAX_MARGIN) revert InvalidMargins();
-    }
-
-    function _validateRollInterval(uint256 rollInterval) internal pure {
-        if (rollInterval < MIN_ROLL_INTERVAL) revert InvalidRollInterval();
     }
 }

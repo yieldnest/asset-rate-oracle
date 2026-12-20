@@ -24,7 +24,7 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     /// @param lowerGrowthRate Yearly growth of the lower bound, 1e18 = 100% per year. May be negative.
     /// @param upperMargin Headroom above the reference at the moment it is set, 1e18 = 100%.
     /// @param lowerMargin Room below the reference at the moment it is set, 1e18 = 100%.
-    /// @param rollInterval Minimum seconds between permissionless reference rolls.
+    /// @param rollInterval Seconds between permissionless rolls. Zero disables the wait.
     /// @param upperAction Behaviour when the source rate is above the upper bound.
     /// @param lowerAction Behaviour when the source rate is below the lower bound.
     struct Config {
@@ -56,7 +56,6 @@ interface IBoundedRateOracle is IOracle, ICappedOracle {
     error RateOutsideAcceptedRange(uint256 sourceRate, uint256 minRate, uint256 maxRate);
     error InvalidGrowthRates();
     error InvalidMargins();
-    error InvalidRollInterval();
     error SourceUnchanged();
 
     function initialize(address asset_, address source_, address admin, Config memory config_) external;

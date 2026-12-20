@@ -64,9 +64,9 @@ If the source itself is broken, the source manager replaces it with `setSource(n
 
 | Function | Role | Limits |
 |---|---|---|
-| `setGrowthRates(upper, lower)` | `CONFIG_ROLE` | Each at most 1000% a year in absolute value; lower must not exceed upper |
-| `setMargins(upper, lower)` | `CONFIG_ROLE` | Each at most 50% |
-| `setRollInterval(seconds)` | `CONFIG_ROLE` | At least 1 hour |
+| `setGrowthRates(upper, lower)` | `CONFIG_ROLE` | Each at most 10,000% a year in absolute value; lower must not exceed upper |
+| `setMargins(upper, lower)` | `CONFIG_ROLE` | Each at most 100%. A 100% lower margin allows a zero floor on reset |
+| `setRollInterval(seconds)` | `CONFIG_ROLE` | Any interval, including zero for same-block snapshots |
 | `setBoundActions(upper, lower)` | `CONFIG_ROLE` | `Cap` or `Revert` per side |
 | `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Live rate must be inside the range |
 | `setSource(newSource)` | `SOURCE_MANAGER_ROLE` | Non-zero, different from the current source, and already reporting a non-zero rate for the asset |
