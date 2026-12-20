@@ -208,7 +208,7 @@ No live per-asset oracle bounds an asset's own rate on both sides with a growth 
 | Fluid `fluidCappedRate` | Per asset | Clamp to APR cap | Clamp to floor (optional, per side) | High-water mark, which ratchets up | Upper yes, lower no |
 | Gearbox `LPPriceFeed` | Per asset | Clamp to lower bound + 2% | Revert | A stored level the owner sets | No |
 | Mellow `Oracle` | Per asset | Reject, or flag as suspicious until accepted | Same | The previous report | No, per report |
-| Venus `DeviationBoundedOracle` | Per asset | Debt valued at window maximum | Collateral valued at window minimum | Rolling min/max window kept by a keeper | No |
+| Venus `DeviationBoundedOracle` | Per Venus market | Debt valued at window maximum | Not a floor: collateral is valued at the lower of spot and window minimum, so it follows a drop down | A min/max window that stretches to each new extreme; keepers tighten it | No |
 | Midas growth feed | Per token feed | Max APR, absolute max price | Min APR, absolute min price | The last pushed price | Price accrues at the pushed APR |
 | Veda `AccountantWithRateProviders` | Vault share price | Write the rate and pause | Same | The last exchange rate | No, per update with a minimum delay |
 | Makina `maxSharePriceChangeRate` | Vault share price | Reject the update | Same | The previous share price | Yes, one symmetric rate |
@@ -221,6 +221,8 @@ Venus `CorrelatedTokenOracle` and Aave CAPO are upper-only and are covered in se
 **Fluid `fluidCappedRate`.**
 - It stores the last fetched rate and a high-water mark, `maxReachedAPRCappedRate`. The mark can rise by at most `maxAPRPercent` per year, scaled by time since the last update, and never falls unless guardians call `forceResetMaxRate`.
 - `rebalance()` is permissionless. It runs when the rate has moved by a minimum percentage or a heartbeat has passed.
+- Nothing is added to the mark at an update, so updating more often grants no extra room. The APR limit therefore holds over any period, not just between two updates (see 9.9).
+- Sources that move in steps are handled by banking unused allowance, not by a margin. Each heartbeat update that finds no meaningful change adds one "allowed max yield jump", up to seven, and each is worth one heartbeat of growth at the max APR. The count resets on the next real update.
 - The floor is `mark × (1 − maxDownFromMaxReachedPercent)`, set separately for the collateral and debt sides. It is used only when the matching `avoidForcedLiquidations` flag is on, and it clamps: the oracle returns the floor instead of the lower real rate.
 - It exposes different rates for operating and liquidating, and for collateral and debt.
 - The clamp on the way down suits a lender that trusts the peg to return. For a vault it is the wrong behaviour, because it lets early leavers exit at a stale high price. The structure is still the best template: one high-water mark, an APR cap above it, a percentage floor below it, and a separate rate per direction.
@@ -232,7 +234,13 @@ Venus `CorrelatedTokenOracle` and Aave CAPO are upper-only and are covered in se
 
 **Mellow `Oracle`.** Each report is compared with the previous one for that asset. Beyond the maximum deviation it reverts; beyond the suspicious threshold it is stored but not applied until `acceptReport`.
 
-**Venus `DeviationBoundedOracle`.** A keeper maintains a rolling minimum and maximum per asset. When spot deviates past a threshold, protection mode returns the lower price for collateral and the higher for debt. Exit requires a cooldown and the range converging. Audited by HashDit, Certik and Quantstamp in April–May 2026.
+**Venus `DeviationBoundedOracle`.**
+- It sits on top of `ResilientOracle`: it holds a fixed reference to it and reads its spot price from there. It is keyed by Venus market token and looks up the underlying from it, so it is not a general-purpose layer.
+- It keeps a minimum and maximum price per asset. A spot price outside the window stretches the window to include it, automatically, on any state-changing read. Keepers tighten the window back.
+- When spot deviates from the window by more than the trigger threshold, protection mode turns on. The threshold must be between 5% and 50%, which suits volatile market prices and not exchange rates.
+- In protection mode collateral is valued at `min(spot, windowMin)` and debt at `max(spot, windowMax)`. It never reverts. A falling price is passed through on the collateral side, so there is no floor on the rate; the protection is that the two sides are priced on opposite edges.
+- Exit is a gated call that requires a cooldown and the window narrowing below a reset threshold, so protection cannot flicker.
+- Audited by HashDit, Certik and Quantstamp in April–May 2026 (reports listed, not read). Deployment files exist under `deployments/bscmainnet` in the Venus oracle repo; whether live markets read through it was not checked.
 
 **Midas growth feed.** An operator pushes a price and an APR, and the feed accrues the price at that APR between pushes. The APR must sit between `minGrowthApr` and `maxGrowthApr`, and each push must pass a deviation check against the last accrued price. It bounds a self-reported price, not someone else's rate, so it fits a token such as ynRWAx.
 
@@ -251,6 +259,10 @@ Venus `CorrelatedTokenOracle` and Aave CAPO are upper-only and are covered in se
 - The cap rises linearly from the snapshot: `snapshot + snapshot × ratePerSecond × elapsed / 1e18`. Compounding happens only when the snapshot rolls.
 - A roll stores `min(live rate, cap) + snapshotGap`. The gap is an absolute amount in rate units, not a percentage.
 - Unused headroom does not accumulate: a roll pulls the cap back to the live rate plus the gap.
+- The gap is granted again at every roll. A rate that rises by less than the gap plus one interval's growth, per interval, is never capped, so the annual rate does not limit a gradual rise (see 9.9).
+- The gap is also added while capped: a roll then stores the cap plus the gap, so a capped rate's ceiling rises by one gap per interval on top of the growth rate.
+- `setSnapshot(rate, timestamp)` lets governance write any snapshot and any past timestamp. It only requires a non-zero rate and a timestamp not in the future. This is the recovery path, and it works while the rate source is broken.
+- With `snapshotInterval` set to zero, capping is off and `updateSnapshot()` does nothing.
 - `setGrowthRate` applies retroactively to time already elapsed since the snapshot, and neither it nor `setSnapshot` checks that the resulting cap is at or above the live rate.
 - The roll is a spot read of one block. A rate that is briefly depressed during a roll pulls the ceiling down with it.
 - Audits in the repo cover this contract: Certik, Quantstamp and Fairyproof in March–April 2024, and a "capped cached" round by the same three in March–April 2025. The reports were listed, not read.
@@ -259,7 +271,7 @@ Venus `CorrelatedTokenOracle` and Aave CAPO are upper-only and are covered in se
 
 The recommendation in section 7 stands, with a clearer set of parts to borrow:
 
-- **Reference point:** Fluid's high-water mark or Venus's rolling snapshot, updated permissionlessly.
+- **Reference point:** Fluid's high-water mark, updated permissionlessly. Venus's rolling snapshot was listed here as an equal alternative; section 9.9 explains why it is not.
 - **Parameters:** Lagoon's shape, with separate upper and lower rates, applied per asset.
 - **Upper side:** clamp, as Venus and Fluid do.
 - **Lower side:** revert until accepted, as Gearbox and Mellow do, and never Fluid's downward clamp.
@@ -281,7 +293,7 @@ The three needs are an upper band, a lower band and a growth model, for an indiv
 | Mellow `Oracle` | Yes | Yes | None | Per-report deviation, no time scaling |
 
 - **No growth predictor exists.** Nothing live derives the growth rate from observed data; in every system it is a number a person or risk team sets. Midas is the nearest, because the price moves along the stated APR between updates, but an operator still supplies that APR.
-- **Closest starting points.** Fluid for the per-asset structure, Lagoon for separate upper and lower yearly rates, and Venus for the audited self-rolling snapshot.
+- **Closest starting points.** Fluid for the per-asset structure and for how the reference moves, and Lagoon for separate upper and lower yearly rates. Venus's self-rolling snapshot is audited, but it does not hold its yearly rate over time (see 9.9).
 - **What would be new.** The combination itself: per asset, growth-based on both sides, read live, and halting on a large drop. Deriving the growth rate from the asset's own history has no live precedent and would need the most careful design.
 
 ### 9.8 Cross-checking a source against other sources
@@ -311,11 +323,48 @@ Three are worth a closer look for this module:
 
 ---
 
+### 9.9 Growth limit or jump limit (20 December 2026)
+
+Earlier sections describe several systems as having a yearly rate cap. That hides a difference that decides whether the yearly rate means anything: whether an update can move a bound outward.
+
+- **Growth limit:** a bound can only move at its configured rate, however often the system is updated. A slow drift eventually hits the bound.
+- **Jump limit:** each update re-centres on the live rate and grants fresh headroom. The system then only limits the move between two updates. A drift of just under the headroom per update is never caught, and the yearly rate governs only what happens once a bound is already breached.
+
+| System | Kind | Why |
+|---|---|---|
+| Fluid `fluidCappedRate` | Growth limit, both sides | The high-water mark rises by at most the max APR times elapsed time, with nothing added per update. The floor is a fixed percentage below a mark that does not fall, so the total drop is limited however slowly it happens. |
+| Aave CAPO | Growth limit, upper only | The snapshot never moves by itself, so the cap grows at the configured rate. The cost is manual snapshot updates, which is where the March 2026 incident came from. |
+| Lagoon, Makina | Growth limit, both sides | Each new value is checked against the previous one, scaled by elapsed time. Vault level only. |
+| Venus `CorrelatedTokenOracle` | Jump limit | One snapshot gap is granted per snapshot interval, including while capped. |
+| Mellow `Oracle` | Jump limit | Deviation is per report and not scaled by time. |
+| YieldNest `BoundedRateOracle` v0.1.0 as built | Jump limit | One margin is granted per roll interval while the rate is in band. During a breach it is stricter than Venus: the breached bound moves at its growth rate only. |
+| Gearbox `LPPriceFeed` | Neither | A static band moved by hand. |
+| Venus `DeviationBoundedOracle` | Neither | The window stretches to each new extreme. |
+
+**Measured on our own contract.** With a 4% ceiling rate, a +1% floor rate, 0.5% margins and a daily roll, a source rate moved 0.4% every day for a year, rolling each day:
+
+| Scenario | Start | After a year | Breaches |
+|---|---|---|---|
+| Up 0.4% a day | 1.20 | 5.15 | 0 |
+| Down 0.4% a day | 1.20 | 0.28 | 0 |
+
+The effective limit is the margin divided by the roll interval, not the growth rate. Parameter choice reduces this but does not remove it: the same margin on a 30-day interval allows about 6% a year of drift, at the cost of a looser band between rolls. Venus relies on the same lever, a small gap and a long interval.
+
+**What this changes.**
+- Fluid's model is the one to follow for how the reference moves: stored bounds that can only move outward at their growth rate, with an update able to tighten them but not loosen them.
+- Fluid's banked allowance is a better answer to step-wise sources than a margin granted at each update.
+- What remains new relative to Fluid is a floor with its own signed growth rate, and a choice between capping and reverting.
+- Not verified: the gaps and intervals Venus uses on live markets, or the limits Fluid and Aave use, so the size of the drift allowed in practice is unknown. The Venus audit reports were not read, so it is unknown whether auditors raised this.
+
 ## 10. Unverified or open
 
 - Whether Venus's caps are enabled on-chain for the BNB staking tokens.
 - Whether Aave shipped on-chain safeguards after March 2026; none is visible in the adapter on main.
 - Deployed parameter values for Veda, Makina, Mellow and Lagoon vaults; only code and defaults were read.
+- Deployed snapshot gaps and intervals for Venus's capped oracles, and deployed limits for Fluid and Aave CAPO.
+- Whether Venus's live markets read through `DeviationBoundedOracle`, and which assets have it enabled.
+- The contents of the Venus audit reports.
+- Balancer-style rate providers were not surveyed.
 - Makina's exploit path comes from secondary write-ups; the fix timing is confirmed from release tags.
 - Stream xUSD oracle prices and per-venue bad debt vary by source.
 - Chainlink, RedStone and Chronicle rate feeds are believed to have no growth cap; not confirmed.
