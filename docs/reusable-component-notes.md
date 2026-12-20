@@ -1,5 +1,7 @@
 # Notes: making the bounded rate oracle a reusable component
 
+> Historical notes on the single-reference implementation. The [current design](bounded-rate-oracle-decisions.md) implements the tightening rule proposed in section 5. Gas measurements below predate that change.
+
 Date: 17 December 2026. Status: design notes, nothing here is built unless stated.
 
 These notes follow the survey in [price-stable-oracle-research.md](price-stable-oracle-research.md). They record what would have to change for `BoundedRateOracle` to be adopted by other teams, not only deployed by YieldNest. They assume audits are done.

@@ -6,15 +6,23 @@ Bounded rate oracle for YieldNest vault assets priced against a base asset (ETH,
 
 ## What it does
 
-`BoundedRateOracle` wraps one rate source for one asset and only trusts it inside a band that grows over time. The band is anchored on a reference rate recorded at a reference time:
+`BoundedRateOracle` wraps one rate source for one asset and only trusts it inside a band that grows over time. Each bound has its own starting value. Both use the same checkpoint time.
 
 ```
-upper(t) = reference × (1 + upperMargin) × (1 + upperGrowthRate × elapsed / 1 year)
-lower(t) = reference × (1 − lowerMargin) × (1 + lowerGrowthRate × elapsed / 1 year)
+upper(t) = upperAnchor × (1 + upperGrowthRate × elapsed / 1 year)
+lower(t) = max(0, lowerAnchor × (1 + lowerGrowthRate × elapsed / 1 year))
 ```
+
+Initialization and guardian recovery set the anchors to the live rate plus and minus the configured margins. A due in-band snapshot can **only tighten** the accrued band.
+
+```
+newUpper = min(upper(t), source × (1 + upperMargin))
+newLower = max(lower(t), source × (1 − lowerMargin))
+```
+
+For example, with an accrued band of 99.16 to 101.83, a source of 101.50 and 1% margins, the floor rises to 100.485 and the ceiling stays at 101.83. The floor rounds up and the ceiling rounds down in source units. If rounding would cross the bounds, the floor is limited to the ceiling.
 
 - **Two growth rates.** `upperGrowthRate` is the fastest the asset may appreciate. `lowerGrowthRate` is signed: positive requires a minimum growth, zero holds the floor flat, negative allows a loss rate.
-- **Margins.** A fixed percentage of room on each side at the moment the reference is set. Without it the band would have zero width right after a roll, and a source that updates in daily steps would breach it at once.
 - **Any source.** The source is any contract with `getPrice(address asset)`. The oracle returns the source's value in the source's own unit and scale.
 
 ## Behaviour outside the band
@@ -30,13 +38,16 @@ A revert clears by itself once the source rate is back inside the band. `status(
 
 For vault share accounting, `Cap` above and `Revert` below is the conservative setting: an inflated rate is limited, and a collapsed rate stops reads until someone looks at it.
 
-## How the reference moves
+## How the bounds move
 
 | Path | Who | What it does |
 |---|---|---|
-| `updateSnapshot()` | Anyone, once `rollInterval` has passed | In band: the reference becomes the source rate. Out of band: the reference is re-anchored so the breached bound carries on from its current value. An out-of-band rate is never adopted. |
-| `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Adopts the live source rate as the new reference, whatever the band says. Succeeds only if the live rate is inside the range the guardian signed off on. |
-| `setGrowthRates`, `setMargins` | `CONFIG_ROLE` | Re-anchor first, then store the new values, so new parameters apply from now and never retroactively. |
+| `updateSnapshot()` | Anyone after `rollInterval` | Tightens on an in-band rate, including either edge. During a breach both anchors and the clock stay unchanged while growth continues. A due roll can succeed immediately on recovery. |
+| `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Resets both anchors around the validated live rate and restarts the clock. |
+| `setGrowthRates` | `CONFIG_ROLE` | Saves both accrued bounds and restarts the clock with the new growth rates, even during a breach. |
+| `setMargins` | `CONFIG_ROLE` | Changes margins for future snapshots and resets. Leaves current anchors and time unchanged. |
+
+Read `bounds()` for the live limits. `referenceRate()` records the last accepted observation and cannot reconstruct the band alone. `referenceTimestamp()` marks the last growth checkpoint and starts the roll interval. Each checkpoint emits `BoundsCheckpointed`.
 
 ## Recovery
 
@@ -47,7 +58,7 @@ When the source rate has really moved outside the band, after a real loss or a l
 3. The guardian calls `acceptRate(minRate, maxRate)` with a tight range around the reviewed rate. If the rate has moved again, the call reverts and nothing changes.
 4. The reference is now the accepted rate, and the band restarts from it.
 
-If the source itself is broken, the source manager replaces it with `setSource(newSource)`. The old source is not read, so the call works during an outage. Until then the parameter setters fail, because they read the source. The swap leaves the reference and the band untouched, so the new source is held to the existing band from its first read and a swap cannot be used to jump the rate. If the new source legitimately reports a rate outside the band, the guardian adopts it afterwards with `acceptRate`.
+If the source itself is broken, the source manager replaces it with `setSource(newSource)`. The old source is not read, so the call works during an outage. Growth and margin changes also work during a source outage. The swap leaves the reference and the band untouched, so the new source is held to the existing band from its first read and a swap cannot be used to jump the rate. If the new source legitimately reports a rate outside the band, the guardian adopts it afterwards with `acceptRate`.
 
 ## Controls
 
@@ -60,7 +71,7 @@ If the source itself is broken, the source manager replaces it with `setSource(n
 | `acceptRate(minRate, maxRate)` | `GUARDIAN_ROLE` | Live rate must be inside the range |
 | `setSource(newSource)` | `SOURCE_MANAGER_ROLE` | Non-zero, different from the current source, and already reporting a non-zero rate for the asset |
 
-`initialize` grants only `DEFAULT_ADMIN_ROLE`, to the admin address. The admin grants the other three roles. Put `CONFIG_ROLE` behind a timelock if parameter changes should be delayed. `SOURCE_MANAGER_ROLE` replaces what the band is protecting, so it should sit behind a timelock or multisig.
+`initialize` grants only `DEFAULT_ADMIN_ROLE`, to the admin address. The admin grants the other three roles. Put `CONFIG_ROLE` behind a timelock if parameter changes should be delayed. `SOURCE_MANAGER_ROLE` replaces what the band is protecting, so grant it to a governance timelock. The oracle itself imposes no delay.
 
 ## Deployment and upgrades
 
@@ -70,9 +81,11 @@ If the source itself is broken, the source manager replaces it with `setSource(n
 - All state lives in one ERC-7201 namespaced struct (`yieldnest.storage.BoundedRateOracle`). A new version may only append fields to that struct.
 - `initialize` reads the source, so the source must already return a non-zero rate for the asset.
 
+Proxies upgraded from the single-reference layout derive the original anchors from the stored reference and margins until the first checkpoint or margin change. Existing proxies may retain a synthetic reference from a previous breach until the next accepted observation.
+
 ## Using it with Venus's ResilientOracle
 
-The oracle implements `getPrice(address)` and `updateSnapshot()`, the two functions `ResilientOracle` calls on its oracles, so it can be set as a main, pivot or fallback oracle. `ResilientOracle` calls `updateSnapshot()` before reading, which keeps the reference rolling without a keeper.
+The generic consumer interface exposes `getPrice(address)`, `updateSnapshot()` and `isCapped()`. Reads alone never trigger a roll. Ensure the integration calls the snapshot hook on the intended oracle, especially for pivot or fallback sources. Use the same units across sources and enforce freshness in the source adapter.
 
 With `Revert` configured, a breach makes this oracle's read fail, and `ResilientOracle` then tries its fallback against its pivot.
 
@@ -80,9 +93,8 @@ The tests exercise this flow against a harness that reproduces `ResilientOracle`
 
 ## Things to know before choosing parameters
 
-- **The margin is granted again at every in-band roll.** An asset that climbs by exactly the margin plus the allowed growth each interval stays in band. The long-run ceiling is therefore about `upperGrowthRate + upperMargin / rollInterval`, and the same holds downward. A 0.5% margin with a 30-day interval adds about 6% a year. Keep margins small or intervals long.
-- **A roll is a spot read.** A rate that is briefly depressed when the roll happens pulls the reference down, and the real rate can then be capped until growth catches up.
-- **Growth is linear between rolls** and compounds across them.
+- **A roll samples the spot rate.** A temporary in-band dip can tighten the ceiling and a spike can raise the floor. A positive lower growth rate can eventually reject a flat source even with frequent rolls.
+- **Growth is linear between checkpoints** and compounds across them. Checkpoint frequency and integer rounding affect realized growth, especially for low-precision rates.
 - **Growth rates are set by hand.** Nothing derives them from the asset's history.
 - **This oracle bounds one source over time.** It does not compare sources with each other; use it behind `ResilientOracle` or a similar cross-check for that.
 
