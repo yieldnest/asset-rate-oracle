@@ -5,9 +5,9 @@ import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IProvider} from "../src/IProvider.sol";
 import {RateProviderMiddleware as Registry} from "../src/RateProviderMiddleware.sol";
-import {StaticCallRateProvider as Static} from "../src/StaticCallRateProvider.sol";
-import {CompositeRateProvider as Composite} from "../src/CompositeRateProvider.sol";
-import {ChainedRateProvider as ChainAdapter} from "../src/ChainedRateProvider.sol";
+import {StaticCallRateProvider as Static} from "../src/provider/StaticCallRateProvider.sol";
+import {CompositeRateProvider as Composite} from "../src/provider/CompositeRateProvider.sol";
+import {ChainedRateProvider as ChainAdapter} from "../src/provider/ChainedRateProvider.sol";
 
 contract Source {
     uint8 public immutable decimals;

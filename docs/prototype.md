@@ -5,9 +5,9 @@ The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the numbe
 | Contract | Use when | Example |
 |---|---|---|
 | [RateProviderMiddleware](../src/RateProviderMiddleware.sol) | The price is fixed or comes from an adapter | USDC at par with wrapped USDC, aWSTETH and wstETH sharing a provider |
-| [StaticCallRateProvider](../src/StaticCallRateProvider.sol) | One getter with fixed arguments returns the quote | Flex conversion, qRAIL mint preview, bounded oracle |
-| [CompositeRateProvider](../src/CompositeRateProvider.sol) | Two independent rates must be combined | Multiply a share price by an underlying exchange rate |
-| [ChainedRateProvider](../src/ChainedRateProvider.sol) | The second call needs the actual output of the first | Convert vault shares to wstETH, then wstETH to stETH |
+| [StaticCallRateProvider](../src/provider/StaticCallRateProvider.sol) | One getter with fixed arguments returns the quote | Flex conversion, qRAIL mint preview, bounded oracle |
+| [CompositeRateProvider](../src/provider/CompositeRateProvider.sol) | Two independent rates must be combined | Multiply a share price by an underlying exchange rate |
+| [ChainedRateProvider](../src/provider/ChainedRateProvider.sol) | The second call needs the actual output of the first | Convert vault shares to wstETH, then wstETH to stETH |
 
 ## Configuration
 

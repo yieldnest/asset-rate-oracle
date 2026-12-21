@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {RateAdapter} from "./RateAdapter.sol";
-import {IProvider} from "./IProvider.sol";
+import {IProvider} from "../IProvider.sol";
 
 /// @notice Combines two independent quotes with one final floor division.
 contract CompositeRateProvider is RateAdapter {
