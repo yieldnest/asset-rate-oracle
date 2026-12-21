@@ -12,8 +12,6 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IProvider} from "../src/IProvider.sol";
 import {RateProviderMiddleware as Registry} from "../src/RateProviderMiddleware.sol";
 import {StaticCallRateProvider as Static} from "../src/provider/StaticCallRateProvider.sol";
-import {CompositeRateProvider as Composite} from "../src/provider/CompositeRateProvider.sol";
-import {ChainedRateProvider as ChainAdapter} from "../src/provider/ChainedRateProvider.sol";
 
 contract Source {
     uint8 public immutable decimals;
@@ -45,10 +43,6 @@ contract Source {
 
     function previewMint(uint256 shares) external pure returns (uint256) {
         return (shares * 2000001 + 1999999) / 2000000;
-    }
-
-    function getPooledEthByShares(uint256 shares) external pure returns (uint256) {
-        return shares * 3 / 2;
     }
 }
 
@@ -245,33 +239,5 @@ contract RateProviderTest is Test {
         new Static(
             address(share), address(share), abi.encodeCall(Source.feed, ()), Static.Output(2, 2, true, 8, 18, 0, 60)
         );
-    }
-
-    function testCompositeFullPrecisionAndRatio() public {
-        Registry inputs = deployRegistry(address(base), address(this));
-        inputs.setFixedRate(TOKEN, type(uint256).max);
-        Composite.Leg memory a = Composite.Leg(inputs, TOKEN);
-        Composite.Leg memory b = Composite.Leg(inputs, address(base));
-        Composite product = new Composite(OTHER, a, b, Composite.Operation.Product, 1e18);
-        assertEq(product.getRate(OTHER), type(uint256).max);
-        inputs.setFixedRate(TOKEN, 3e18);
-        Composite ratio = new Composite(OTHER, b, a, Composite.Operation.Ratio, 1e18);
-        registry.setProvider(OTHER, ratio, OTHER);
-        assertEq(registry.getRate(OTHER), 333333333333333333);
-        inputs.setFixedRate(TOKEN, type(uint256).max);
-        vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, OTHER));
-        registry.getRate(OTHER);
-    }
-
-    function testFuzzChainedConversion(uint128 input) public {
-        vm.assume(input > 0);
-        ChainAdapter chain = new ChainAdapter(
-            address(share),
-            ChainAdapter.Step(address(share), Source.convertToAssets.selector),
-            ChainAdapter.Step(address(base), Source.getPooledEthByShares.selector),
-            input
-        );
-        uint256 expected = base.getPooledEthByShares(share.convertToAssets(input));
-        assertEq(chain.getRate(address(share)), expected);
     }
 }

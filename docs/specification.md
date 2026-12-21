@@ -75,7 +75,7 @@ Both return par in a fresh 1:1 vault. A bootstrap test alone misses the differen
 | Shared provider | Provider and reference asset | Query the provider directly for a documented 1:1 claim. Each route is independent. |
 | ERC-4626 | Share, expected underlying, share decimals and quote mode | Apply the selected conversion above. |
 | External | Reviewed adapter, source address, input asset, output denomination and scale | Obtain a typed quote and normalize exactly once. |
-| Composite | Explicit adapter and dependencies | Preserve amount-sensitive conversion order or sum separately valued redemption legs. |
+| Multi-step | Custom Solidity `IProvider` and explicit dependencies | Preserve amount-sensitive conversion order or sum separately valued redemption legs. |
 
 For every route record chain ID, asset address and decimals, base and quote units, adapter revision, source and dependencies, precision mode, freshness policy, risk owner and change authority. Expose read access to route configuration and emit old and new configuration identifiers on changes. Keep an enumerable asset list or an event-backed manifest that can be reconciled against the vault.
 

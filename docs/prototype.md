@@ -6,12 +6,10 @@ The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the numbe
 |---|---|---|
 | [RateProviderMiddleware](../src/RateProviderMiddleware.sol) | The price is fixed or comes from an adapter | USDC at par with wrapped USDC, aWSTETH and wstETH sharing a provider |
 | [StaticCallRateProvider](../src/provider/StaticCallRateProvider.sol) | One getter with fixed arguments returns the quote | Flex conversion, qRAIL mint preview, bounded oracle |
-| [CompositeRateProvider](../src/provider/CompositeRateProvider.sol) | Two independent rates must be combined | Multiply a share price by an underlying exchange rate |
-| [ChainedRateProvider](../src/provider/ChainedRateProvider.sol) | The second call needs the actual output of the first | Convert vault shares to wstETH, then wstETH to stETH |
 
 ## Deploy the middleware
 
-The [deployment script](../script/DeployMiddleware.s.sol) deploys an implementation with initializers disabled and an OpenZeppelin 5.0.2 transparent upgradeable proxy. The proxy constructor calls `initialize(base, routeOwner)` atomically. The three pricing adapters remain standalone contracts.
+The [deployment script](../script/DeployMiddleware.s.sol) deploys an implementation with initializers disabled and an OpenZeppelin 5.0.2 transparent upgradeable proxy. The proxy constructor calls `initialize(base, routeOwner)` atomically. The static call adapter remains a standalone contract.
 
 To simulate a deployment against a chain where the base token exists, set the four environment variables below and run the script without broadcasting.
 
@@ -68,7 +66,7 @@ For qRAIL use `previewMint(10 ** shareDecimals)` with both output scales set to 
 
 Static calls check the exact response length in 32-byte words. Indices start at zero. Use a fixed ABI tuple and configure signedness explicitly. A nonzero `maxAge` enables a Unix timestamp check in seconds. Downscaling rounds down. A result of zero reverts.
 
-For independent rates, configure two provider and asset pairs. Product returns `floor(a * b / scale)`. Ratio returns `floor(a * scale / b)`. Both use full-precision multiplication. For a dependent conversion, configure two single-argument unsigned integer getters and an initial input. The first result passes unchanged to the second getter, which must return the final units.
+For multi-step pricing, implement a dedicated Solidity `IProvider` and register it with `setProvider`. Preserve the call order and rounding documented in the [compatibility inventory](compatibility.md).
 
 ## Verification and limits
 
@@ -78,4 +76,4 @@ forge fmt --check
 forge test
 ```
 
-[Local tests](../test/RateProvider.t.sol) use mocks. The registry cannot verify the economic meaning of a positive quote, detect every external dependency cycle, or enforce bounds on arbitrary sources. Validate units, dependencies, freshness and price bounds before use. The prototype omits basket pricing, automatic discovery, factory metadata facades and deployment tooling. See the [launch criteria](specification.md#launch-criteria) before migrating a vault.
+[Local tests](../test/RateProvider.t.sol) use mocks. The registry cannot verify the economic meaning of a positive quote, detect every external dependency cycle, or enforce bounds on arbitrary sources. Validate units, dependencies, freshness and price bounds before use. The prototype omits basket pricing, automatic discovery, factory metadata facades and vault migration tooling. See the [launch criteria](specification.md#launch-criteria) before migrating a vault.
