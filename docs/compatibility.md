@@ -1,6 +1,6 @@
 # Provider compatibility inventory
 
-[Back to the v1 specification](../README.md)
+[Back to the v1 specification](specification.md)
 
 Each row records source behavior at a pinned revision. Names in capitals refer to that revision's contract constants. A listed route is evidence of code support only. Confirm deployment addresses, token metadata, asset lists and actual use on the target chain before enabling it.
 
