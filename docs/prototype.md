@@ -4,7 +4,7 @@ The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the numbe
 
 | Contract | Use when | Example |
 |---|---|---|
-| [RateProviderMiddleware](../src/RateProviderMiddleware.sol) | The price is fixed, follows another registered token 1:1, or comes from an adapter | USDC at par with wrapped USDC, aWSTETH following wstETH |
+| [RateProviderMiddleware](../src/RateProviderMiddleware.sol) | The price is fixed or comes from an adapter | USDC at par with wrapped USDC, aWSTETH and wstETH sharing a provider |
 | [StaticCallRateProvider](../src/StaticCallRateProvider.sol) | One getter with fixed arguments returns the quote | Flex conversion, qRAIL mint preview, bounded oracle |
 | [CompositeRateProvider](../src/CompositeRateProvider.sol) | Two independent rates must be combined | Multiply a share price by an underlying exchange rate |
 | [ChainedRateProvider](../src/ChainedRateProvider.sol) | The second call needs the actual output of the first | Convert vault shares to wstETH, then wstETH to stETH |
@@ -14,9 +14,15 @@ The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the numbe
 Deploy the middleware with the base token and an owner. Use an external timelock for delayed changes. Ownership transfer uses two steps. The owner can change routes immediately unless the owner itself imposes a delay.
 
 - `setFixedRate(asset, rate)` sets a positive price in base units. A par quote for USDC in an 18-decimal wrapped USDC vault is `1e18`.
-- `setAlias(asset, referenceAsset)` follows the reference through future replacements. The reference must be fixed or provider-backed. An alias cannot point at another alias.
-- `setProvider(asset, provider)` registers a source and checks its quote. The three adapters bind to one asset at construction. Deploy a replacement to change the calculation.
-- `removeRoute(asset)` rejects the base and assets with outstanding aliases. Check vault holdings and external dependencies separately before removal.
+- `setProvider(asset, provider, referenceAsset)` registers a source and checks its quote. Pass the asset itself as the reference for standard routes. For a documented 1:1 relationship, both routes can call the same provider with the same reference.
+- `removeRoute(asset)` rejects the base. Check vault holdings and external dependencies separately before removal.
+
+```solidity
+middleware.setProvider(WSTETH, lidoProvider, WSTETH);
+middleware.setProvider(AWSTETH, lidoProvider, WSTETH);
+```
+
+Each route calls `lidoProvider.getRate(WSTETH)` directly. Replacing or removing the WSTETH route leaves AWSTETH unchanged. Update both routes when migrating the provider.
 
 Inspect `routes(asset)` and the adapter getters. Track `RouteChanged` to reconstruct the registry. A failed registration rolls back the change. A later source failure propagates to the vault.
 
@@ -39,7 +45,7 @@ StaticCallRateProvider flex = new StaticCallRateProvider(
         maxAge: 0
     })
 );
-middleware.setProvider(address(strategy), flex);
+middleware.setProvider(address(strategy), flex, address(strategy));
 ```
 
 For qRAIL use `previewMint(10 ** shareDecimals)` with both output scales set to RAIL decimals. This preserves the source's upward rounding. For a standard share quote use `convertToAssets(10 ** shareDecimals)` and normalize the underlying decimals to base decimals if the assets are at par.

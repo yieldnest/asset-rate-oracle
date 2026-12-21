@@ -49,7 +49,7 @@ The outer provider uses the cost of minting one whole qRAIL share. If the underl
 | BUFFER, MORPHO_MEV_CAPITAL_WETH, YNETH, WOETH, EULER_WETH_22_VAULT | `convertToAssets(1e18)` |
 | YNLSDE | `previewRedeem(1e18)` |
 | WSTETH | STETH `getPooledEthByShares(1e18)` |
-| AAVE_A_WSTETH | Alias of WSTETH |
+| AAVE_A_WSTETH | Same conversion as WSTETH |
 | SMOKEHOUSE_WSTETH, YNFLEX_WSTETH_YNETHX_LVG1 | Convert `1e18` shares, then pass the actual wstETH amount to `getPooledEthByShares`. |
 | METH | METH_STAKING_MANAGER `mETHToETH(1e18)` |
 | RETH, SWELL | `getExchangeRate()` and `swETHToETHRate()` respectively |
@@ -82,7 +82,7 @@ The outer provider uses the cost of minting one whole qRAIL share. If the underl
 | FXSAVE | `floor(convertToAssets(1e18) * rate(FXBASE) / 1e18)` |
 | SFRAX, SUSDE, SUSDS, SCRVUSD, SUPER_USDC_VAULT, EVK_VAULT_EUSDC_95 | Direct `convertToAssets(1e18)` |
 | MORPHO_GAUNTLET_USDC_VAULT, YNUSDC | `convertToAssets(1e18) * 1e12` |
-| AAVE_ETHEREUM_USDC | Alias of the WRAPPED_USDC constant. Confirm it matches the configured wrapper. |
+| AAVE_ETHEREUM_USDC | Uses the WRAPPED_USDC constant. Confirm it matches the configured wrapper. |
 | USDC strategies | `convertToAssets(10 ** shareDecimals) * 1e12`. Legacy discovery recognizes 0.2.0 and 0.3.0. |
 | RWA WUSDC, USDC | Fixed `1e18` |
 | RWA FLEX_STRATEGY_USDC | Direct `convertToAssets(1e18)` |

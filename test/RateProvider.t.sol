@@ -50,7 +50,7 @@ contract RateProviderTest is Test {
     Source base;
     Source share;
     Registry registry;
-    address constant ALIAS = address(123);
+    address constant TOKEN = address(123);
     address constant OTHER = address(456);
 
     function setUp() public {
@@ -77,35 +77,37 @@ contract RateProviderTest is Test {
     }
 
     function testAccessAndInvalidRoutes() public {
-        vm.prank(ALIAS);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, ALIAS));
+        vm.prank(TOKEN);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, TOKEN));
         registry.setFixedRate(OTHER, 1);
         vm.expectRevert(abi.encodeWithSelector(IProvider.UnsupportedAsset.selector, OTHER));
         registry.getRate(OTHER);
         vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, OTHER));
         registry.setFixedRate(OTHER, 0);
         vm.expectRevert(IProvider.InvalidConfiguration.selector);
-        registry.setProvider(OTHER, registry);
+        registry.setProvider(OTHER, registry, OTHER);
         vm.expectRevert(IProvider.InvalidConfiguration.selector);
-        registry.setProvider(OTHER, IProvider(ALIAS));
+        registry.setProvider(OTHER, IProvider(TOKEN), OTHER);
     }
 
-    function testAliasesFollowReplacementAndProtectTarget() public {
-        registry.setFixedRate(address(share), 1e18);
-        registry.setAlias(ALIAS, address(share));
-        registry.setProvider(address(share), quote(abi.encodeCall(Source.convertToAssets, (1e18)), 18, 18));
-        assertEq(registry.getRate(ALIAS), 1000000500000000000);
+    function testSharedProviderRoutesAreIndependent() public {
+        Static provider = quote(abi.encodeCall(Source.convertToAssets, (1e18)), 18, 18);
+        registry.setProvider(address(share), provider, address(share));
+        registry.setProvider(OTHER, provider, address(share));
+        uint256 expected = registry.getRate(address(share));
+        assertEq(registry.getRate(OTHER), expected);
+        registry.setFixedRate(address(share), 42);
+        assertEq(registry.getRate(OTHER), expected);
+        registry.removeRoute(address(share));
+        assertEq(registry.getRate(OTHER), expected);
+        vm.expectRevert(abi.encodeWithSelector(IProvider.UnsupportedAsset.selector, address(share)));
+        registry.getRate(address(share));
+    }
+
+    function testZeroReferenceRejected() public {
+        Static provider = quote(abi.encodeCall(Source.convertToAssets, (1e18)), 18, 18);
         vm.expectRevert(IProvider.InvalidConfiguration.selector);
-        registry.setAlias(OTHER, ALIAS);
-        vm.expectRevert(abi.encodeWithSelector(Registry.ReferencedAsset.selector, address(share)));
-        registry.removeRoute(address(share));
-        vm.expectRevert(abi.encodeWithSelector(Registry.ReferencedAsset.selector, address(share)));
-        registry.setAlias(address(share), address(base));
-        registry.setAlias(ALIAS, address(base));
-        registry.removeRoute(address(share));
-        assertEq(registry.getRate(ALIAS), 1e18);
-        registry.removeRoute(ALIAS);
-        assertEq(registry.aliasCount(address(base)), 0);
+        registry.setProvider(OTHER, provider, address(0));
     }
 
     function testFlexPrecisionAndRailRoundUp() public {
@@ -116,12 +118,12 @@ contract RateProviderTest is Test {
         assertEq(flex.getRate(address(share)), 1000000500000000000);
         assertEq(rail.getRate(address(share)), 1000001);
         vm.expectRevert(abi.encodeWithSelector(IProvider.UnsupportedAsset.selector, OTHER));
-        registry.setProvider(OTHER, flex);
+        registry.setProvider(OTHER, flex, OTHER);
     }
 
     function testOracleFailurePropagatesAndBadUpdateRollsBack() public {
         Static oracle = quote(abi.encodeCall(Source.getPrice, (address(share))), 8, 6);
-        registry.setProvider(address(share), oracle);
+        registry.setProvider(address(share), oracle, address(share));
         assertEq(registry.getRate(address(share)), 1e6);
         share.set(-1, 100);
         vm.expectRevert(Source.Blocked.selector);
@@ -131,7 +133,7 @@ contract RateProviderTest is Test {
         registry.getRate(address(share));
         registry.setFixedRate(address(share), 42);
         vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, address(share)));
-        registry.setProvider(address(share), oracle);
+        registry.setProvider(address(share), oracle, address(share));
         assertEq(registry.getRate(address(share)), 42);
     }
 
@@ -164,16 +166,16 @@ contract RateProviderTest is Test {
 
     function testCompositeFullPrecisionAndRatio() public {
         Registry inputs = new Registry(address(base), address(this));
-        inputs.setFixedRate(ALIAS, type(uint256).max);
-        Composite.Leg memory a = Composite.Leg(inputs, ALIAS);
+        inputs.setFixedRate(TOKEN, type(uint256).max);
+        Composite.Leg memory a = Composite.Leg(inputs, TOKEN);
         Composite.Leg memory b = Composite.Leg(inputs, address(base));
         Composite product = new Composite(OTHER, a, b, Composite.Operation.Product, 1e18);
         assertEq(product.getRate(OTHER), type(uint256).max);
-        inputs.setFixedRate(ALIAS, 3e18);
+        inputs.setFixedRate(TOKEN, 3e18);
         Composite ratio = new Composite(OTHER, b, a, Composite.Operation.Ratio, 1e18);
-        registry.setProvider(OTHER, ratio);
+        registry.setProvider(OTHER, ratio, OTHER);
         assertEq(registry.getRate(OTHER), 333333333333333333);
-        inputs.setFixedRate(ALIAS, type(uint256).max);
+        inputs.setFixedRate(TOKEN, type(uint256).max);
         vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, OTHER));
         registry.getRate(OTHER);
     }

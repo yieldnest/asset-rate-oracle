@@ -11,7 +11,7 @@ A vault asks one question through `getRate(asset)` — how many raw units of my 
 | Priority | Deliverable | Acceptance condition |
 |---|---|---|
 | P0 | Existing vault ABI and the three factory profiles | Reproduce par, accounting-token and live Flex rates, metadata getters and factory verification on 6- and 18-decimal deployments. |
-| P0 | Explicit routes for par, aliases, ERC-4626, normalized external prices and bounded rates | Add an asset using an existing adapter without changing Solidity. Unsupported assets revert. |
+| P0 | Explicit routes for par, shared providers, ERC-4626, normalized external prices and bounded rates | Add an asset using an existing adapter without changing Solidity. Unsupported assets revert. |
 | P0 | Deployment manifest, preflight checks and comparison tests | Every listed asset has a reviewed route, including assets disabled for deposits. Any unexplained rate difference blocks migration. |
 | P1 | ETH, BNB, USD, RWA and Rail compatibility adapters | Implement and compare the applicable rows in the [inventory](compatibility.md) before migrating each product. |
 | Deferred | Additional feed aggregation, off-chain reports, other networks and retired integrations | Require a named consumer, a documented price convention and test vectors. |
@@ -72,7 +72,7 @@ Both return par in a fresh 1:1 vault. A bootstrap test alone misses the differen
 | Route | Configuration | Read behavior |
 |---|---|---|
 | Par | Approved base or explicit par asset | Return one whole base unit. A peg assumption requires separate review and monitoring. |
-| Alias | Approved reference asset | Reuse its whole-token rate only for a documented 1:1 claim. |
+| Shared provider | Provider and reference asset | Query the provider directly for a documented 1:1 claim. Each route is independent. |
 | ERC-4626 | Share, expected underlying, share decimals and quote mode | Apply the selected conversion above. |
 | External | Reviewed adapter, source address, input asset, output denomination and scale | Obtain a typed quote and normalize exactly once. |
 | Composite | Explicit adapter and dependencies | Preserve amount-sensitive conversion order or sum separately valued redemption legs. |
