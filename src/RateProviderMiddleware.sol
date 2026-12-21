@@ -1,35 +1,74 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pragma solidity ^0.8.24;
 
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IProvider} from "./IProvider.sol";
 
 /// @notice One registry per base denomination. Use a timelock as owner for delayed route changes.
-contract RateProviderMiddleware is IProvider, Ownable2Step {
+contract RateProviderMiddleware is IProvider, Ownable2StepUpgradeable {
     struct Route {
         IProvider provider;
         address referenceAsset;
         uint256 fixedRate;
     }
 
-    address public immutable baseAsset;
-    uint8 public immutable baseDecimals;
-    mapping(address asset => Route) public routes;
+    /// @custom:storage-location erc7201:yieldnest.storage.RateProviderMiddleware
+    struct MiddlewareStorage {
+        address baseAsset;
+        uint8 baseDecimals;
+        mapping(address asset => Route) routes;
+    }
+
+    // keccak256(abi.encode(uint256(keccak256("yieldnest.storage.RateProviderMiddleware")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant STORAGE_LOCATION = 0x180e906e4fe6d28e45024039bcccecdf81ab6d710b5f9203de759b7ef7a2ed00;
+
+    function _middlewareStorage() private pure returns (MiddlewareStorage storage store) {
+        assembly ("memory-safe") {
+            store.slot := STORAGE_LOCATION
+        }
+    }
 
     event RouteChanged(address indexed asset, Route previous, Route current);
 
-    constructor(address base, address initialOwner) Ownable(initialOwner) {
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @notice Pass this call as the transparent proxy's constructor data.
+    function initialize(address base, address initialOwner) external initializer {
+        __Ownable_init(initialOwner);
+        __Ownable2Step_init();
         if (base.code.length == 0) revert InvalidConfiguration();
-        baseAsset = base;
-        baseDecimals = IERC20Metadata(base).decimals();
-        if (baseDecimals == 0 || baseDecimals > 77) revert InvalidConfiguration();
+        uint8 decimals = IERC20Metadata(base).decimals();
+        if (decimals == 0 || decimals > 77) revert InvalidConfiguration();
+
+        MiddlewareStorage storage store = _middlewareStorage();
+        store.baseAsset = base;
+        store.baseDecimals = decimals;
         Route memory par;
-        par.fixedRate = 10 ** uint256(baseDecimals);
+        par.fixedRate = 10 ** uint256(decimals);
         Route memory empty;
-        routes[base] = par;
+        store.routes[base] = par;
         emit RouteChanged(base, empty, par);
+    }
+
+    function baseAsset() public view returns (address) {
+        return _middlewareStorage().baseAsset;
+    }
+
+    function baseDecimals() external view returns (uint8) {
+        return _middlewareStorage().baseDecimals;
+    }
+
+    function routes(address asset)
+        external
+        view
+        returns (IProvider provider, address referenceAsset, uint256 fixedRate)
+    {
+        Route storage route = _middlewareStorage().routes[asset];
+        return (route.provider, route.referenceAsset, route.fixedRate);
     }
 
     function setFixedRate(address asset, uint256 rate) external onlyOwner {
@@ -46,22 +85,22 @@ contract RateProviderMiddleware is IProvider, Ownable2Step {
     }
 
     function removeRoute(address asset) external onlyOwner {
-        Route memory old = routes[asset];
+        Route memory old = _middlewareStorage().routes[asset];
         if (address(old.provider) == address(0) && old.fixedRate == 0) revert UnsupportedAsset(asset);
         Route memory empty;
         _set(asset, empty);
     }
 
     function _set(address asset, Route memory next) private {
-        if (asset == baseAsset || asset == address(0)) revert InvalidConfiguration();
-        Route memory old = routes[asset];
-        routes[asset] = next;
+        if (asset == baseAsset() || asset == address(0)) revert InvalidConfiguration();
+        Route memory old = _middlewareStorage().routes[asset];
+        _middlewareStorage().routes[asset] = next;
         if (address(next.provider) != address(0)) getRate(asset);
         emit RouteChanged(asset, old, next);
     }
 
     function getRate(address asset) public view returns (uint256) {
-        Route memory route = routes[asset];
+        Route memory route = _middlewareStorage().routes[asset];
         if (route.fixedRate != 0) return route.fixedRate;
         if (address(route.provider) == address(0)) revert UnsupportedAsset(asset);
         uint256 rate = route.provider.getRate(route.referenceAsset);

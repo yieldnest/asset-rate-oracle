@@ -1,6 +1,6 @@
 # Rate provider prototype
 
-The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the number of raw base units per **whole** queried token. Each middleware instance reads the base token's decimals once at construction and permanently prices that token at par.
+The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the number of raw base units per **whole** queried token. Each middleware instance reads the base token's decimals once during proxy initialization and prices that token at par.
 
 | Contract | Use when | Example |
 |---|---|---|
@@ -9,9 +9,25 @@ The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the numbe
 | [CompositeRateProvider](../src/provider/CompositeRateProvider.sol) | Two independent rates must be combined | Multiply a share price by an underlying exchange rate |
 | [ChainedRateProvider](../src/provider/ChainedRateProvider.sol) | The second call needs the actual output of the first | Convert vault shares to wstETH, then wstETH to stETH |
 
-## Configuration
+## Deploy the middleware
 
-Deploy the middleware with the base token and an owner. Use an external timelock for delayed changes. Ownership transfer uses two steps. The owner can change routes immediately unless the owner itself imposes a delay.
+The [deployment script](../script/DeployMiddleware.s.sol) deploys an implementation with initializers disabled and an OpenZeppelin 5.0.2 transparent upgradeable proxy. The proxy constructor calls `initialize(base, routeOwner)` atomically. The three pricing adapters remain standalone contracts.
+
+To simulate a deployment against a chain where the base token exists, set the four environment variables below and run the script without broadcasting.
+
+```sh
+forge script script/DeployMiddleware.s.sol:DeployMiddleware --rpc-url "$RPC_URL" \
+  --sig "run(address,address,address)" "$BASE_ASSET" "$ROUTE_OWNER" "$UPGRADE_OWNER"
+```
+
+The script returns the implementation, middleware proxy and ProxyAdmin addresses. Configure the vault with the **middleware proxy**. Verify the base, decimals, par quote and both owners before adding routes.
+
+- `ROUTE_OWNER` controls the registry through two-step ownership. Route changes take effect immediately unless the owner enforces a delay.
+- `UPGRADE_OWNER` owns the new ProxyAdmin that OpenZeppelin creates for the proxy. Pass the intended governance address here. It can replace the entire pricing implementation, so use a timelock. Upgrades go through `ProxyAdmin.upgradeAndCall`.
+
+The base and scale have no setters. Preserve the ERC-7201 storage namespace and field order on upgrades. Append new fields and test the upgrade against the previous implementation. An existing standalone middleware requires a fresh proxy, route registration and rate comparisons before changing the vault's provider.
+
+## Configuration
 
 - `setFixedRate(asset, rate)` sets a positive price in base units. A par quote for USDC in an 18-decimal wrapped USDC vault is `1e18`.
 - `setProvider(asset, provider, referenceAsset)` registers a source and checks its quote. Pass the asset itself as the reference for standard routes. For a documented 1:1 relationship, both routes can call the same provider with the same reference.

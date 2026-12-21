@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pragma solidity ^0.8.24;
 
+import {
+    TransparentUpgradeableProxy,
+    ITransparentUpgradeableProxy
+} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IProvider} from "../src/IProvider.sol";
@@ -46,7 +52,26 @@ contract Source {
     }
 }
 
+contract RegistryV2 is Registry {
+    function version() external pure returns (uint256) {
+        return 2;
+    }
+}
+
 contract RateProviderTest is Test {
+    Registry implementation;
+    address constant UPGRADE_OWNER = address(0xBEEF);
+
+    function deployRegistry(address token, address routeOwner) internal returns (Registry) {
+        return Registry(
+            address(
+                new TransparentUpgradeableProxy(
+                    address(implementation), UPGRADE_OWNER, abi.encodeCall(Registry.initialize, (token, routeOwner))
+                )
+            )
+        );
+    }
+
     Source base;
     Source share;
     Registry registry;
@@ -56,24 +81,82 @@ contract RateProviderTest is Test {
     function setUp() public {
         base = new Source(18);
         share = new Source(6);
-        registry = new Registry(address(base), address(this));
+        implementation = new Registry();
+        registry = deployRegistry(address(base), address(this));
     }
 
     function quote(bytes memory data, uint8 from, uint8 to) internal returns (Static) {
         return new Static(address(share), address(share), data, Static.Output(1, 0, false, from, to, 0, 0));
     }
 
+    function testInitializerLocked() public {
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        implementation.initialize(address(base), TOKEN);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        registry.initialize(address(share), TOKEN);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0)));
+        deployRegistry(address(base), address(0));
+    }
+
+    function testProxyIsolation() public {
+        Registry second = deployRegistry(address(share), TOKEN);
+        registry.setFixedRate(OTHER, 123);
+        assertEq(second.owner(), TOKEN);
+        assertEq(second.baseDecimals(), 6);
+        assertEq(second.baseAsset(), address(share));
+        assertEq(registry.baseAsset(), address(base));
+        vm.expectRevert(abi.encodeWithSelector(IProvider.UnsupportedAsset.selector, OTHER));
+        second.getRate(OTHER);
+    }
+
+    function testUpgradePreservesConfigurationAndOwnership() public {
+        bytes32 slot = bytes32(uint256(keccak256("eip1967.proxy.admin")) - 1);
+        ProxyAdmin admin = ProxyAdmin(address(uint160(uint256(vm.load(address(registry), slot)))));
+        assertEq(admin.owner(), UPGRADE_OWNER);
+        Static provider = quote(abi.encodeCall(Source.convertToAssets, (1e18)), 18, 18);
+        registry.setProvider(OTHER, provider, address(share));
+        registry.setFixedRate(TOKEN, 123);
+        registry.transferOwnership(TOKEN);
+        vm.prank(UPGRADE_OWNER);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, UPGRADE_OWNER));
+        registry.setFixedRate(TOKEN, 456);
+        RegistryV2 next = new RegistryV2();
+        ITransparentUpgradeableProxy proxy = ITransparentUpgradeableProxy(address(registry));
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, address(this)));
+        admin.upgradeAndCall(proxy, address(next), "");
+        vm.prank(UPGRADE_OWNER);
+        admin.upgradeAndCall(proxy, address(next), "");
+
+        assertEq(RegistryV2(address(registry)).version(), 2);
+        assertEq(registry.owner(), address(this));
+        assertEq(registry.pendingOwner(), TOKEN);
+        assertEq(registry.baseAsset(), address(base));
+        assertEq(registry.baseDecimals(), 18);
+        assertEq(registry.getRate(address(base)), 1e18);
+        assertEq(registry.getRate(TOKEN), 123);
+        assertEq(registry.getRate(OTHER), 1000000500000000000);
+        (IProvider source, address ref, uint256 fixedRate) = registry.routes(OTHER);
+        assertEq(address(source), address(provider));
+        assertEq(ref, address(share));
+        assertEq(fixedRate, 0);
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        registry.initialize(address(share), TOKEN);
+        vm.prank(TOKEN);
+        registry.acceptOwnership();
+        assertEq(registry.owner(), TOKEN);
+    }
+
     function testParAndFixedUnits() public {
         assertEq(registry.getRate(address(base)), 1e18);
         registry.setFixedRate(address(share), 1e18);
         assertEq(2500000 * registry.getRate(address(share)) / 1e6, 2.5e18);
-        Registry six = new Registry(address(share), address(this));
+        Registry six = deployRegistry(address(share), address(this));
         assertEq(six.getRate(address(share)), 1e6);
         vm.expectRevert(IProvider.InvalidConfiguration.selector);
         registry.removeRoute(address(base));
         Source newInvalidBase = new Source(78);
         vm.expectRevert(IProvider.InvalidConfiguration.selector);
-        new Registry(address(newInvalidBase), address(this));
+        deployRegistry(address(newInvalidBase), address(this));
     }
 
     function testAccessAndInvalidRoutes() public {
@@ -165,7 +248,7 @@ contract RateProviderTest is Test {
     }
 
     function testCompositeFullPrecisionAndRatio() public {
-        Registry inputs = new Registry(address(base), address(this));
+        Registry inputs = deployRegistry(address(base), address(this));
         inputs.setFixedRate(TOKEN, type(uint256).max);
         Composite.Leg memory a = Composite.Leg(inputs, TOKEN);
         Composite.Leg memory b = Composite.Leg(inputs, address(base));

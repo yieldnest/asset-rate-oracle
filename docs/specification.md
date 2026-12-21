@@ -67,7 +67,7 @@ Both return par in a fresh 1:1 vault. A bootstrap test alone misses the differen
 
 ## Configuration
 
-**Recommended design.** Bind each provider instance to one immutable base and scale. Share stateless adapters across instances. Keep simple factory profiles immutable, with typed compatibility facades where required. For multi-asset products, use a configurable registry keyed by asset address with a timelocked manager. No runtime network address book or version-string discovery is required.
+**Recommended design.** Bind each middleware proxy to one base and scale at initialization. Preserve both across upgrades. Share stateless adapters across instances. Keep simple factory profiles immutable, with typed compatibility facades where required. For multi-asset products, use a configurable registry keyed by asset address with a timelocked manager. No runtime network address book or version-string discovery is required.
 
 | Route | Configuration | Read behavior |
 |---|---|---|
