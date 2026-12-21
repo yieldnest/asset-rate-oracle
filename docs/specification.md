@@ -110,4 +110,4 @@ The sibling oracle is marked unaudited at the reviewed revision. Production use 
 
 Before switching, inventory every consumer and compare old and new rates across representative blocks. Investigate any delta, including precision changes that could mint performance fees. For an intentional repricing, approve and simulate the NAV and fee treatment separately. Use the vault's existing provider-manager authority, verify live and cached views after activation, and retain the prior provider for a reviewed rollback. A rollback cannot reverse shares already issued.
 
-This repository currently contains a specification only. No provider, deployment or test implementation is included.
+The [prototype](prototype.md) implements a subset of this specification with local unit tests. Factory integration, fork comparisons and deployment checks remain open.

@@ -1,6 +1,7 @@
 # YieldNest Rate Provider
 
-The proposed rate provider quotes one whole token in the raw units of a YieldNest vault’s base asset.
+The rate provider quotes one whole token in the raw units of a YieldNest vault’s base asset.
 
+- [Four-contract prototype and examples](docs/prototype.md)
 - [V1 specification](docs/specification.md)
 - [Provider compatibility inventory](docs/compatibility.md)
