@@ -9,19 +9,22 @@ The vault calls `RateProviderMiddleware.getRate(asset)`. The result is the numbe
 
 ## Deploy the middleware
 
-The [deployment script](../script/DeployMiddleware.s.sol) deploys an implementation with initializers disabled and an OpenZeppelin 5.0.2 transparent upgradeable proxy. The proxy constructor calls `initialize(base, routeOwner)` atomically. The static call adapter remains a standalone contract.
+The [deployment script](../script/DeployMiddleware.s.sol) deploys an implementation with initializers disabled and an OpenZeppelin 5.0.2 transparent upgradeable proxy. The proxy constructor calls `initialize(base, initialAdmin)` atomically. The static call adapter remains a standalone contract.
 
 To simulate a deployment against a chain where the base token exists, set the four environment variables below and run the script without broadcasting.
 
 ```sh
 forge script script/DeployMiddleware.s.sol:DeployMiddleware --rpc-url "$RPC_URL" \
-  --sig "run(address,address,address)" "$BASE_ASSET" "$ROUTE_OWNER" "$UPGRADE_OWNER"
+  --sig "run(address,address,address)" "$BASE_ASSET" "$INITIAL_ADMIN" "$UPGRADE_OWNER"
 ```
 
-The script returns the implementation, middleware proxy and ProxyAdmin addresses. Configure the vault with the **middleware proxy**. Verify the base, decimals, par quote and both owners before adding routes.
+The script returns the implementation, middleware proxy and ProxyAdmin addresses. Configure the vault with the **middleware proxy**. Verify the base, decimals, par quote, initial role grants and ProxyAdmin owner before adding routes.
 
-- `ROUTE_OWNER` controls the registry through two-step ownership. Route changes take effect immediately unless the owner enforces a delay.
+- `INITIAL_ADMIN` receives both `DEFAULT_ADMIN_ROLE` and `ROUTE_MANAGER_ROLE` at initialization. The admin role manages grants and revocations. Only the manager role can call `setFixedRate`, `setProvider` and `removeRoute`. Rate reads are public.
+- To separate duties, grant the manager role to the intended timelock, verify the grant and revoke the initial admin’s manager role. The admin can grant it again, so protect both roles. Grant and verify a successor before removing the last admin.
 - `UPGRADE_OWNER` owns the new ProxyAdmin that OpenZeppelin creates for the proxy. Pass the intended governance address here. It can replace the entire pricing implementation, so use a timelock. Upgrades go through `ProxyAdmin.upgradeAndCall`.
+
+**Migration from the Ownable prototype** — Deploy a fresh proxy and verify the routes before switching the vault. A direct implementation upgrade would leave the proxy without role holders because the original initializer has already run.
 
 The base and scale have no setters. Preserve the ERC-7201 storage namespace and field order on upgrades. Append new fields and test the upgrade against the previous implementation. An existing standalone middleware requires a fresh proxy, route registration and rate comparisons before changing the vault's provider.
 

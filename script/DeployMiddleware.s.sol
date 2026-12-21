@@ -6,14 +6,16 @@ import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transpa
 import {RateProviderMiddleware} from "../src/RateProviderMiddleware.sol";
 
 contract DeployMiddleware is Script {
-    function run(address base, address routeOwner, address upgradeOwner)
+    function run(address base, address initialAdmin, address upgradeOwner)
         external
         returns (RateProviderMiddleware implementation, RateProviderMiddleware middleware, address proxyAdmin)
     {
         vm.startBroadcast();
         implementation = new RateProviderMiddleware();
         TransparentUpgradeableProxy proxy = new TransparentUpgradeableProxy(
-            address(implementation), upgradeOwner, abi.encodeCall(RateProviderMiddleware.initialize, (base, routeOwner))
+            address(implementation),
+            upgradeOwner,
+            abi.encodeCall(RateProviderMiddleware.initialize, (base, initialAdmin))
         );
         vm.stopBroadcast();
 

@@ -8,6 +8,7 @@ import {
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {Test} from "forge-std/Test.sol";
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IProvider} from "../src/IProvider.sol";
 import {RateProviderMiddleware as Registry} from "../src/RateProviderMiddleware.sol";
@@ -56,11 +57,11 @@ contract RateProviderTest is Test {
     Registry implementation;
     address constant UPGRADE_OWNER = address(0xBEEF);
 
-    function deployRegistry(address token, address routeOwner) internal returns (Registry) {
+    function deployRegistry(address token, address initialAdmin) internal returns (Registry) {
         return Registry(
             address(
                 new TransparentUpgradeableProxy(
-                    address(implementation), UPGRADE_OWNER, abi.encodeCall(Registry.initialize, (token, routeOwner))
+                    address(implementation), UPGRADE_OWNER, abi.encodeCall(Registry.initialize, (token, initialAdmin))
                 )
             )
         );
@@ -88,14 +89,15 @@ contract RateProviderTest is Test {
         implementation.initialize(address(base), TOKEN);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         registry.initialize(address(share), TOKEN);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0)));
+        vm.expectRevert(IProvider.InvalidConfiguration.selector);
         deployRegistry(address(base), address(0));
     }
 
     function testProxyIsolation() public {
         Registry second = deployRegistry(address(share), TOKEN);
         registry.setFixedRate(OTHER, 123);
-        assertEq(second.owner(), TOKEN);
+        assertTrue(second.hasRole(second.DEFAULT_ADMIN_ROLE(), TOKEN));
+        assertFalse(second.hasRole(second.ROUTE_MANAGER_ROLE(), address(this)));
         assertEq(second.baseDecimals(), 6);
         assertEq(second.baseAsset(), address(share));
         assertEq(registry.baseAsset(), address(base));
@@ -103,16 +105,20 @@ contract RateProviderTest is Test {
         second.getRate(OTHER);
     }
 
-    function testUpgradePreservesConfigurationAndOwnership() public {
+    function testUpgradePreservesConfigurationAndRoles() public {
         bytes32 slot = bytes32(uint256(keccak256("eip1967.proxy.admin")) - 1);
         ProxyAdmin admin = ProxyAdmin(address(uint160(uint256(vm.load(address(registry), slot)))));
         assertEq(admin.owner(), UPGRADE_OWNER);
         Static provider = quote(abi.encodeCall(Source.convertToAssets, (1e18)), 18, 18);
         registry.setProvider(OTHER, provider, address(share));
         registry.setFixedRate(TOKEN, 123);
-        registry.transferOwnership(TOKEN);
+        bytes32 manager = registry.ROUTE_MANAGER_ROLE();
+        registry.grantRole(manager, TOKEN);
+        registry.revokeRole(manager, address(this));
         vm.prank(UPGRADE_OWNER);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, UPGRADE_OWNER));
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, UPGRADE_OWNER, manager)
+        );
         registry.setFixedRate(TOKEN, 456);
         RegistryV2 next = new RegistryV2();
         ITransparentUpgradeableProxy proxy = ITransparentUpgradeableProxy(address(registry));
@@ -122,8 +128,9 @@ contract RateProviderTest is Test {
         admin.upgradeAndCall(proxy, address(next), "");
 
         assertEq(RegistryV2(address(registry)).version(), 2);
-        assertEq(registry.owner(), address(this));
-        assertEq(registry.pendingOwner(), TOKEN);
+        assertTrue(registry.hasRole(registry.DEFAULT_ADMIN_ROLE(), address(this)));
+        assertTrue(registry.hasRole(manager, TOKEN));
+        assertFalse(registry.hasRole(manager, address(this)));
         assertEq(registry.baseAsset(), address(base));
         assertEq(registry.baseDecimals(), 18);
         assertEq(registry.getRate(address(base)), 1e18);
@@ -136,8 +143,8 @@ contract RateProviderTest is Test {
         vm.expectRevert(Initializable.InvalidInitialization.selector);
         registry.initialize(address(share), TOKEN);
         vm.prank(TOKEN);
-        registry.acceptOwnership();
-        assertEq(registry.owner(), TOKEN);
+        registry.setFixedRate(TOKEN, 456);
+        assertEq(registry.getRate(TOKEN), 456);
     }
 
     function testParAndFixedUnits() public {
@@ -153,10 +160,41 @@ contract RateProviderTest is Test {
         deployRegistry(address(newInvalidBase), address(this));
     }
 
-    function testAccessAndInvalidRoutes() public {
-        vm.prank(TOKEN);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, TOKEN));
+    function testManagerDelegationAndRevocation() public {
+        bytes32 manager = registry.ROUTE_MANAGER_ROLE();
+        bytes32 admin = registry.DEFAULT_ADMIN_ROLE();
+        Static provider = quote(abi.encodeCall(Source.convertToAssets, (1e18)), 18, 18);
+        registry.grantRole(manager, TOKEN);
+        vm.startPrank(TOKEN);
+        vm.expectRevert(abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, TOKEN, admin));
+        registry.grantRole(manager, OTHER);
         registry.setFixedRate(OTHER, 1);
+        registry.setProvider(OTHER, provider, address(share));
+        registry.removeRoute(OTHER);
+        vm.stopPrank();
+
+        registry.revokeRole(manager, TOKEN);
+        registry.setFixedRate(OTHER, 2);
+        bytes memory denied =
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, TOKEN, manager);
+        vm.startPrank(TOKEN);
+        vm.expectRevert(denied);
+        registry.setFixedRate(OTHER, 1);
+        vm.expectRevert(denied);
+        registry.setProvider(OTHER, provider, address(share));
+        vm.expectRevert(denied);
+        registry.removeRoute(OTHER);
+        assertEq(registry.getRate(OTHER), 2);
+        vm.stopPrank();
+
+        registry.revokeRole(manager, address(this));
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, address(this), manager)
+        );
+        registry.removeRoute(OTHER);
+    }
+
+    function testInvalidRoutes() public {
         vm.expectRevert(abi.encodeWithSelector(IProvider.UnsupportedAsset.selector, OTHER));
         registry.getRate(OTHER);
         vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, OTHER));

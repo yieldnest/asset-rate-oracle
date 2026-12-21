@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pragma solidity ^0.8.24;
 
-import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
+import {AccessControlUpgradeable} from "@openzeppelin/contracts-upgradeable/access/AccessControlUpgradeable.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {IProvider} from "./IProvider.sol";
 
-/// @notice One registry per base denomination. Use a timelock as owner for delayed route changes.
-contract RateProviderMiddleware is IProvider, Ownable2StepUpgradeable {
+/// @notice One registry per base denomination. Use a timelock for role administration and route changes.
+contract RateProviderMiddleware is IProvider, AccessControlUpgradeable {
+    bytes32 public constant ROUTE_MANAGER_ROLE = keccak256("ROUTE_MANAGER_ROLE");
+
     struct Route {
         IProvider provider;
         address referenceAsset;
@@ -37,12 +39,14 @@ contract RateProviderMiddleware is IProvider, Ownable2StepUpgradeable {
     }
 
     /// @notice Pass this call as the transparent proxy's constructor data.
-    function initialize(address base, address initialOwner) external initializer {
-        __Ownable_init(initialOwner);
-        __Ownable2Step_init();
-        if (base.code.length == 0) revert InvalidConfiguration();
+    function initialize(address base, address initialAdmin) external initializer {
+        __AccessControl_init();
+        if (initialAdmin == address(0) || base.code.length == 0) revert InvalidConfiguration();
         uint8 decimals = IERC20Metadata(base).decimals();
         if (decimals == 0 || decimals > 77) revert InvalidConfiguration();
+
+        _grantRole(DEFAULT_ADMIN_ROLE, initialAdmin);
+        _grantRole(ROUTE_MANAGER_ROLE, initialAdmin);
 
         MiddlewareStorage storage store = _middlewareStorage();
         store.baseAsset = base;
@@ -71,20 +75,23 @@ contract RateProviderMiddleware is IProvider, Ownable2StepUpgradeable {
         return (route.provider, route.referenceAsset, route.fixedRate);
     }
 
-    function setFixedRate(address asset, uint256 rate) external onlyOwner {
+    function setFixedRate(address asset, uint256 rate) external onlyRole(ROUTE_MANAGER_ROLE) {
         if (rate == 0) revert InvalidRate(asset);
         _set(asset, Route(IProvider(address(0)), address(0), rate));
     }
 
     /// @notice Query provider.getRate(referenceAsset) directly, independently of other routes.
-    function setProvider(address asset, IProvider provider, address referenceAsset) external onlyOwner {
+    function setProvider(address asset, IProvider provider, address referenceAsset)
+        external
+        onlyRole(ROUTE_MANAGER_ROLE)
+    {
         if (address(provider).code.length == 0 || address(provider) == address(this) || referenceAsset == address(0)) {
             revert InvalidConfiguration();
         }
         _set(asset, Route(provider, referenceAsset, 0));
     }
 
-    function removeRoute(address asset) external onlyOwner {
+    function removeRoute(address asset) external onlyRole(ROUTE_MANAGER_ROLE) {
         Route memory old = _middlewareStorage().routes[asset];
         if (address(old.provider) == address(0) && old.fixedRate == 0) revert UnsupportedAsset(asset);
         Route memory empty;
