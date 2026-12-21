@@ -13,7 +13,7 @@ A vault asks one question through `getRate(asset)` — how many raw units of my 
 | P0 | Existing vault ABI and the three factory profiles | Reproduce par, accounting-token and live Flex rates, metadata getters and factory verification on 6- and 18-decimal deployments. |
 | P0 | Explicit routes for par, aliases, ERC-4626, normalized external prices and bounded rates | Add an asset using an existing adapter without changing Solidity. Unsupported assets revert. |
 | P0 | Deployment manifest, preflight checks and comparison tests | Every listed asset has a reviewed route, including assets disabled for deposits. Any unexplained rate difference blocks migration. |
-| P1 | ETH, BNB, USD and RWA compatibility adapters | Implement and compare the applicable rows in the [inventory](compatibility.md) before migrating each product. |
+| P1 | ETH, BNB, USD, RWA and Rail compatibility adapters | Implement and compare the applicable rows in the [inventory](compatibility.md) before migrating each product. |
 | Deferred | Additional feed aggregation, off-chain reports, other networks and retired integrations | Require a named consumer, a documented price convention and test vectors. |
 
 A P0 release can support new factory vaults. It cannot replace a product-specific provider until all routes that product uses pass comparison. The inventory describes source branches, not a census of deployed contracts.
@@ -52,7 +52,9 @@ Base asset and ERC-4626 default asset can differ. The provider reports in the ba
 
 ### ERC-4626 precision is a route choice
 
-For a new standard route, convert one whole share with `convertToAssets(10 ** shareDecimals)`, then value that raw underlying amount in the base. Validate the actual underlying and share decimals against the manifest. [ERC-4626](https://eips.ethereum.org/EIPS/eip-4626) distinguishes conversion from redemption previews. Never substitute one for the other automatically.
+For a new standard route, convert one whole share with `convertToAssets(10 ** shareDecimals)`, then value that raw underlying amount in the base. Validate the actual underlying and share decimals against the manifest. [ERC-4626](https://eips.ethereum.org/EIPS/eip-4626) distinguishes conversions, mint previews and redemption previews. Never substitute one for the other automatically.
+
+For [Rail](compatibility.md#rail), select `previewMint(10 ** shareDecimals)` on qRAIL. The stRAIL exit uses the rate as a divisor. Rounding the quote down can issue too many qRAIL shares. Record the quote method and input size in the route manifest and preserve both through any adapter. A generic one-share conversion source is unsuitable here. If the required preview fails, propagate the failure.
 
 For the factory Flex profile preserve `convertToAssets(parRate)` exactly. The factory uses an 18-decimal base and requires matching strategy and underlying decimals. The default asset is priced at par. For a 6/6 strategy with a hypothetical linear price of 1.0000005 USDC and floor rounding:
 
@@ -101,6 +103,7 @@ The sibling oracle is marked unaudited at the reviewed revision. Production use 
 |---|---|
 | Units and rounding | Exercise 6, 8 and 18 decimals, different share and underlying precisions, non-par yield, losses, dust and large amounts. Verify forward and inverse vault conversions with both rounding directions. |
 | Factory | Deploy plain and Flex variants through atomic and staged flows. Verify metadata, effective base, default, strategy, accounting token, exact seed mint, strategy deposit gating and post-yield NAV. |
+| Rail | Compare both provider configurations, backing changes, unsupported addresses and the round-trip exit invariant in the [Rail fixtures](compatibility.md#rail). |
 | Differential forks | Pin chain, block, legacy address, implementation and configuration. Compare every listed rate, vault NAV, previews and fee shares at the same state. Require exact agreement in compatibility mode. |
 | Faults | Exercise unsupported tokens, stale and reverting feeds, invalid scales, zero backing, circular dependencies, unauthorized changes, oracle breaches and recovery. |
 | Operations | Record gas for the largest supported asset list, including nested routes. Rehearse a provider replacement, accounting refresh and rollback under the actual governance roles. |

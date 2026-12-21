@@ -20,6 +20,25 @@ Each row records source behavior at a pinned revision. Names in capitals refer t
 
 **Integration gate.** The current verifier reads concrete metadata getters. A replacement exposing only `getRate` will fail verification. Preserve compatible constructor inputs and getters via facades, or version the factory, verifier and tests together. Add a direct strategy-rate comparison after a gain and loss alongside the existing [factory tests](https://github.com/yieldnest/vault-factory/blob/a178b941ac364ac113ce7ef7c69e4fedd41ce1e7/test/unit/VaultFactory.t.sol). Check that inner decimals agree with the tracked asset. Reject a zero configured par even where the legacy constructor permits it.
 
+## Rail
+
+[RailProvider](https://github.com/yieldnest/rail-vault/blob/363951788ba773f24c78f1a73a6d86fd4c013969/src/core/RailProvider.sol) · [Deployment wiring](https://github.com/yieldnest/rail-vault/blob/363951788ba773f24c78f1a73a6d86fd4c013969/script/libraries/RailDeploymentLib.sol#L30-L64) · [Metadata checks](https://github.com/yieldnest/rail-vault/blob/363951788ba773f24c78f1a73a6d86fd4c013969/test/unit/RailUpgradeability.t.sol#L205-L217)
+
+Both instances use `10 ** RAIL.decimals()` for par. Preserve the getters `rail()`, `activeRail()`, `unlockedRail()`, `queuedRail()` and `rate()` when replacing the concrete provider. Unused constructor slots contain the zero address. Omit these routes and always reject a query for address zero.
+
+| Consumer | Par assets | Live quote |
+|---|---|---|
+| QueuedRailStrategy (qRAIL) | RAIL and unlockedRail | None. The inner provider never prices its own shares. |
+| StakedRailStrategy (stRAIL) | RAIL and activeRail | `qRail.previewMint(10 ** qRail.decimals())` in raw RAIL units. qRAIL is withdrawable and disabled for user deposits. |
+
+The outer provider uses the cost of minting one whole qRAIL share. If the underlying calculation falls between two raw RAIL units, the mint preview rounds up while `convertToAssets` rounds down. The lower denominator can increase the quantity of qRAIL delivered for the same RAIL value. Keep this route distinct from both Flex precision scaling and the ynLSDe redemption preview.
+
+**Acceptance checks**
+
+- Mirror [live-rate and unsupported-asset tests](https://github.com/yieldnest/rail-vault/blob/363951788ba773f24c78f1a73a6d86fd4c013969/test/unit/StakedRailStrategy.t.sol#L225-L256). Vary qRAIL backing in both directions. Verify the outer NAV tracks the live quote while the par assets remain unchanged. Reject unsupported and omitted addresses for each instance.
+- Include a non-exact conversion where the two quote methods differ. Require exact agreement with the mint preview and reject fallback to the floor quote.
+- Mirror the [round-trip invariant](https://github.com/yieldnest/rail-vault/blob/363951788ba773f24c78f1a73a6d86fd4c013969/test/unit/RailRoundTripExtraction.t.sol#L155-L191) for both deposit and mint entry. The RAIL value of newly received qRAIL must not exceed the RAIL spent, including any contributions to backing during the test.
+
 ## ETH
 
 [Vault 0.4.3 provider](https://github.com/yieldnest/yieldnest-vault/blob/5f46950a6fa8ee384bd0e4e27b0bd1911a640697/src/module/Provider.sol) · [ETH release candidate](https://github.com/yieldnest/yieldnest-vault/blob/0accce078166e728140bcab0874c9e547958dc99/src/module/Provider.sol)
