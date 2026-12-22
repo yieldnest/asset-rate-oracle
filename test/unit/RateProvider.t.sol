@@ -10,9 +10,9 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {Test} from "forge-std/Test.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {IProvider} from "../src/IProvider.sol";
-import {RateProviderMiddleware as Registry} from "../src/RateProviderMiddleware.sol";
-import {StaticCallRateProvider as Static} from "../src/provider/StaticCallRateProvider.sol";
+import {IProvider} from "../../src/IProvider.sol";
+import {RateProviderMiddleware as Registry} from "../../src/RateProviderMiddleware.sol";
+import {StaticCallRateProvider as Static} from "../../src/provider/StaticCallRateProvider.sol";
 
 contract Source {
     uint8 public immutable decimals;

@@ -2,7 +2,7 @@
 src = "src"
 out = "out"
 libs = ["lib"]
-test = "test"
+test = "test/unit"
 solc_version = "0.8.24"
 evm_version = "cancun"
 optimizer = true
@@ -13,3 +13,11 @@ runs = 1000
 
 [fmt]
 line_length = 120
+
+[profile.mainnet]
+test = "test/mainnet"
+eth_rpc_url = "eth_mainnet"
+fork_block_number = 26683559
+
+[rpc_endpoints]
+eth_mainnet = "${ETH_MAINNET_RPC_URL}"

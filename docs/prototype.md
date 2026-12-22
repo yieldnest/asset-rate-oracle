@@ -72,4 +72,4 @@ forge fmt --check
 forge test
 ```
 
-[Local tests](../test/RateProvider.t.sol) use mocks. The registry cannot verify the economic meaning of a positive quote, detect every external dependency cycle, or enforce bounds on arbitrary sources. Validate units, dependencies, freshness and price bounds before use. The prototype omits basket pricing, automatic discovery, factory metadata facades and vault migration tooling. See the [launch criteria](specification.md#launch-criteria) before migrating a vault.
+[Unit tests](../test/unit/RateProvider.t.sol) use mocks. The [mainnet tests](../test/mainnet/StaticCallRateProvider.t.sol) compare ETH and USD quotes against deployed contracts. See the [test instructions](../README.md#tests). The registry cannot verify the economic meaning of a positive quote, detect every external dependency cycle, or enforce bounds on arbitrary sources. Validate units, dependencies, freshness and price bounds before use. The prototype omits basket pricing, automatic discovery, factory metadata facades and vault migration tooling. See the [launch criteria](specification.md#launch-criteria) before migrating a vault.
