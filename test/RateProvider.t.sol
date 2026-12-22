@@ -16,25 +16,19 @@ import {StaticCallRateProvider as Static} from "../src/provider/StaticCallRatePr
 
 contract Source {
     uint8 public immutable decimals;
-    int256 public answer = 1e8;
-    uint256 public updated = 100;
+    uint256 public answer = 1e8;
     error Blocked();
 
     constructor(uint8 d) {
         decimals = d;
     }
 
-    function set(int256 value, uint256 timestamp) external {
+    function set(uint256 value) external {
         answer = value;
-        updated = timestamp;
     }
 
-    function feed() external view returns (uint256, int256) {
-        return (updated, answer);
-    }
-
-    function getPrice(address token) external view returns (int256) {
-        if (token != address(this) || answer < 0) revert Blocked();
+    function getPrice(address token) external view returns (uint256) {
+        if (token != address(this) || answer == 0) revert Blocked();
         return answer;
     }
 
@@ -81,7 +75,7 @@ contract RateProviderTest is Test {
     }
 
     function quote(bytes memory data, uint8 from, uint8 to) internal returns (Static) {
-        return new Static(address(share), address(share), data, Static.Output(1, 0, false, from, to, 0, 0));
+        return new Static(address(share), address(share), data, from, to);
     }
 
     function testInitializerLocked() public {
@@ -240,10 +234,10 @@ contract RateProviderTest is Test {
         Static oracle = quote(abi.encodeCall(Source.getPrice, (address(share))), 8, 6);
         registry.setProvider(address(share), oracle, address(share));
         assertEq(registry.getRate(address(share)), 1e6);
-        share.set(-1, 100);
+        share.set(0);
         vm.expectRevert(Source.Blocked.selector);
         registry.getRate(address(share));
-        share.set(1, 100);
+        share.set(1);
         vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, address(share)));
         registry.getRate(address(share));
         registry.setFixedRate(address(share), 42);
@@ -252,30 +246,26 @@ contract RateProviderTest is Test {
         assertEq(registry.getRate(address(share)), 42);
     }
 
-    function testFeedFreshnessAndSignedness() public {
-        vm.warp(160);
-        Static oracle = new Static(
-            address(share), address(share), abi.encodeCall(Source.feed, ()), Static.Output(2, 1, true, 8, 18, 0, 60)
-        );
-        assertEq(oracle.getRate(address(share)), 1e18);
-        share.set(-1, 100);
-        vm.expectRevert(abi.encodeWithSelector(IProvider.InvalidRate.selector, address(share)));
-        oracle.getRate(address(share));
-        uint256[3] memory invalid = [uint256(0), 99, 161];
-        for (uint256 i; i < invalid.length; ++i) {
-            share.set(1e8, invalid[i]);
-            vm.expectRevert(abi.encodeWithSelector(Static.InvalidTimestamp.selector, address(share), invalid[i]));
-            oracle.getRate(address(share));
-        }
+    function testDecimalScaling() public {
+        bytes memory data = abi.encodeCall(Source.getPrice, (address(share)));
+        share.set(123456789);
+        assertEq(quote(data, 8, 18).getRate(address(share)), 123456789e10);
+        assertEq(quote(data, 8, 8).getRate(address(share)), 123456789);
+        assertEq(quote(data, 8, 6).getRate(address(share)), 1234567);
+        vm.expectRevert(IProvider.InvalidConfiguration.selector);
+        quote(data, 78, 18);
+        vm.expectRevert(IProvider.InvalidConfiguration.selector);
+        quote(data, 8, 78);
     }
 
-    function testInvalidOutput() public {
-        Static malformed = quote(abi.encodeCall(Source.feed, ()), 8, 18);
+    function testRejectsTupleAndShortResponse() public {
+        bytes memory data = abi.encodeCall(Source.getPrice, (address(share)));
+        Static provider = quote(data, 8, 18);
+        vm.mockCall(address(share), data, abi.encode(uint256(1), uint256(2)));
         vm.expectRevert(abi.encodeWithSelector(Static.InvalidResponse.selector, address(share)));
-        malformed.getRate(address(share));
-        vm.expectRevert(IProvider.InvalidConfiguration.selector);
-        new Static(
-            address(share), address(share), abi.encodeCall(Source.feed, ()), Static.Output(2, 2, true, 8, 18, 0, 60)
-        );
+        provider.getRate(address(share));
+        vm.mockCall(address(share), data, hex"01");
+        vm.expectRevert(abi.encodeWithSelector(Static.InvalidResponse.selector, address(share)));
+        provider.getRate(address(share));
     }
 }

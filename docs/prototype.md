@@ -52,22 +52,15 @@ StaticCallRateProvider flex = new StaticCallRateProvider(
     address(strategy),
     address(strategy),
     abi.encodeCall(IERC4626.convertToAssets, (1e18)),
-    StaticCallRateProvider.Output({
-        words: 1,
-        rateIndex: 0,
-        signedRate: false,
-        sourceDecimals: 18,
-        quoteDecimals: 18,
-        timestampIndex: 0,
-        maxAge: 0
-    })
+    18, // source decimals
+    18  // quote decimals
 );
 middleware.setProvider(address(strategy), flex, address(strategy));
 ```
 
 For qRAIL use `previewMint(10 ** shareDecimals)` with both output scales set to RAIL decimals. This preserves the source's upward rounding. For a standard share quote use `convertToAssets(10 ** shareDecimals)` and normalize the underlying decimals to base decimals if the assets are at par.
 
-Static calls check the exact response length in 32-byte words. Indices start at zero. Use a fixed ABI tuple and configure signedness explicitly. A nonzero `maxAge` enables a Unix timestamp check in seconds. Downscaling rounds down. A result of zero reverts.
+The getter must return exactly one `uint256`. Downscaling rounds down and a zero result reverts. The adapter cannot distinguish a signed integer from an unsigned one by response length. For signed prices or timestamped feeds such as Chainlink, use a dedicated provider that validates the sign and freshness before returning a quote.
 
 For multi-step pricing, implement a dedicated Solidity `IProvider` and register it with `setProvider`. Preserve the call order and rounding documented in the [compatibility inventory](compatibility.md).
 
