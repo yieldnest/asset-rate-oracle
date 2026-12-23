@@ -50,6 +50,19 @@ Use full-precision multiplication and division. Reject unsupported exponents bef
 
 Base asset and ERC-4626 default asset can differ. The provider reports in the base denomination even when the vault exposes the default token via `asset()`. The current vault restricts listed asset decimals to at most base decimals and requires 18 base decimals for native accounting. Validate both at deployment.
 
+### Alternative interface — Euler IPriceOracle
+
+[Euler’s IPriceOracle](https://github.com/euler-xyz/euler-price-oracle/blob/master/src/interfaces/IPriceOracle.sol) exposes `name()` and two quote methods. The single-quote signature matches [draft ERC-7726](https://eips.ethereum.org/EIPS/eip-7726). YieldNest retains `getRate(address)` for v1.
+
+| Method | Result in raw units of the quote token |
+|---|---|
+| `getQuote(uint256 inAmount, address base, address quote)` | Equivalent amount for the specified input, assuming no spread |
+| `getQuotes(uint256 inAmount, address base, address quote)` | Bid received for selling the input and ask paid to buy it |
+
+Euler’s `base` is the token being priced. The vault’s **base asset goes in the quote argument**. For ynUSDx at par, `getQuote(1e6, USDC, WRAPPED_USDC)` returns `1e18`, matching `getRate(USDC)`. A quote for 100 USDC returns `100e18`, while the per-token rate stays `1e18`.
+
+`StaticCallRateProvider` can encode a fixed one-token `getQuote` call. Using `getQuotes` would require a dedicated adapter and a policy for which side applies to deposits, withdrawals and NAV.
+
 ### ERC-4626 precision is a route choice
 
 For a new standard route, convert one whole share with `convertToAssets(10 ** shareDecimals)`, then value that raw underlying amount in the base. Validate the actual underlying and share decimals against the manifest. [ERC-4626](https://eips.ethereum.org/EIPS/eip-4626) distinguishes conversions, mint previews and redemption previews. Never substitute one for the other automatically.
