@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
-import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
+import {RateForkTest} from "../RateForkTest.sol";
 import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
-import {IProvider} from "../../src/IProvider.sol";
-import {RateProviderMiddleware} from "../../src/RateProviderMiddleware.sol";
 import {StaticCallRateProvider} from "../../src/provider/StaticCallRateProvider.sol";
-
-interface ILegacyVault {
-    function provider() external view returns (IProvider);
-}
 
 interface ILido {
     function getPooledEthByShares(uint256 shares) external view returns (uint256);
@@ -28,37 +21,10 @@ interface ISwell {
     function swETHToETHRate() external view returns (uint256);
 }
 
-/// @dev Compare exact raw units with both the protocol and the provider wired to the deployed vault.
-abstract contract MainnetRates is Test {
-    RateProviderMiddleware internal middleware;
-    IProvider internal legacy;
-
-    function _setup(address vault, address base) internal {
-        assertEq(block.chainid, 1, "Ethereum mainnet fork required");
-        legacy = ILegacyVault(vault).provider();
-        middleware = RateProviderMiddleware(
-            address(
-                new TransparentUpgradeableProxy(
-                    address(new RateProviderMiddleware()),
-                    address(this),
-                    abi.encodeCall(RateProviderMiddleware.initialize, (base, address(this)))
-                )
-            )
-        );
-        assertEq(middleware.baseDecimals(), 18);
-    }
-
+abstract contract MainnetRates is RateForkTest {
     function _check(address asset, address target, bytes memory data, uint8 sourceDecimals, uint256 expected) internal {
         StaticCallRateProvider source = new StaticCallRateProvider(asset, target, data, sourceDecimals, 18);
-        middleware.setProvider(asset, source, asset);
-        _assertQuote(asset, expected);
-    }
-
-    function _assertQuote(address asset, uint256 expected) internal view {
-        assertGt(expected, 0);
-        uint256 actual = middleware.getRate(asset);
-        assertEq(actual, expected, "protocol quote");
-        assertEq(actual, legacy.getRate(asset), "legacy provider");
+        _check(source, expected);
     }
 
     // Preserve the legacy 1e18 input even for 6-decimal shares.
@@ -74,7 +40,7 @@ contract EthMainnetRatesTest is MainnetRates {
     address constant STETH = 0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84;
 
     function setUp() public {
-        _setup(0x657d9ABA1DBb59e53f9F3eCAA878447dCfC96dCb, 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2);
+        _setup(1, 0x657d9ABA1DBb59e53f9F3eCAA878447dCfC96dCb, 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2);
     }
 
     function test_wstETH() public {
@@ -137,7 +103,7 @@ contract EthMainnetRatesTest is MainnetRates {
 
 contract UsdMainnetRatesTest is MainnetRates {
     function setUp() public {
-        _setup(0x3DB228FE836D99Ccb25Ec4dfdC80ED6d2CDdCB4b, 0xdA7d2025c7f1f1A1d34AB3F4dF01102d0428E574);
+        _setup(1, 0x3DB228FE836D99Ccb25Ec4dfdC80ED6d2CDdCB4b, 0xdA7d2025c7f1f1A1d34AB3F4dF01102d0428E574);
     }
 
     function test_sFRAX() public {
