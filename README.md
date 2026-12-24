@@ -88,11 +88,42 @@ Proxies upgraded from the single-reference layout derive the original anchors fr
 
 ## Using it with Venus's ResilientOracle
 
-The generic consumer interface exposes `getPrice(address)`, `updateSnapshot()` and `isCapped()`. Reads alone never trigger a roll. Ensure the integration calls the snapshot hook on the intended oracle, especially for pivot or fallback sources. Use the same units across sources and enforce freshness in the source adapter.
+For YieldNest vault accounting, register the `BoundedRateOracle` proxy as the **main** oracle for the share token. It limits how far one source can move over time. [Venus's ResilientOracle](https://github.com/VenusProtocol/oracle/blob/main/contracts/ResilientOracle.sol#L307-L437) compares the resulting rate with other sources and selects the price the consumer receives.
 
-With `Revert` configured, a breach makes this oracle's read fail, and `ResilientOracle` then tries its fallback against its pivot.
+```text
+ERC4626RateSource → BoundedRateOracle (main) ──┐
+Independent valuation (pivot) ─────────────────┼→ ResilientOracle → YieldNest
+Alternative rate source (fallback) ────────────┘
+```
 
-The tests exercise this flow against a harness that reproduces `ResilientOracle`'s call order. They do not run against the Venus contracts themselves.
+### Configure the feeds
+
+- **Use the same unit and scale across all three feeds.** For a rate-only deployment, each feed could return USDC base units per whole vault share. For example, 1.05 USDC per share is `1_050_000` with six USDC decimals. Use independent valuations where available. Two adapters reading the same vault cannot detect a shared valuation error.
+- **For Venus lending markets**, put a USD conversion adapter between the bounded oracle and the main oracle slot. Multiply the bounded share rate by the underlying asset's USD price and normalize to `36 - shareDecimals` decimal places. Forward `updateSnapshot()` to the bounded oracle. The [ERC-4626 source](src/sources/ERC4626RateSource.sol) alone returns underlying units per share.
+- **Configure the cross-check separately.** Set the acceptable price ratios in Venus's `BoundValidator` and enforce freshness in each source adapter. The growth rates and margins only govern the bounded feed.
+
+### Update and read
+
+```solidity
+resilient.updateAssetPrice(shareToken);
+uint256 price = resilient.getPrice(shareToken);
+```
+
+For a Venus vToken, use `updatePrice(vToken)` followed by `getUnderlyingPrice(vToken)`. The update calls `updateSnapshot()` on the enabled main oracle unless the price is already cached for the transaction. Reads alone never roll the bounds. Schedule separate updates for any bounded pivot or fallback.
+
+### What happens on a breach
+
+| Main oracle action | What ResilientOracle receives |
+|---|---|
+| `Cap` | The breached bound, subject to cross-checking |
+| `Ignore` | The live source rate, subject to cross-checking |
+| `Revert` | No usable main price. A fallback can still pass validation against the pivot. |
+
+With the pivot enabled, Venus first checks main against pivot, then fallback against pivot. If neither passes, it can still return main when main and fallback agree. With the pivot disabled, a valid main price passes directly. If no price qualifies, the read reverts.
+
+**A main-oracle breach does not guarantee a vault pause.** The fallback can return a price outside the main oracle's band. If the vault must stop on a breach, enforce that policy at the consumer before accepting the resolved price.
+
+The [integration tests](test/BoundedRateOracle.t.sol) exercise snapshot updates and failover through a [local harness](test/mocks/ResilientOracleLike.sol). They do not run against a deployed Venus instance.
 
 ## Things to know before choosing parameters
 
