@@ -1,10 +1,32 @@
-# Asset rate oracle
+# YieldNest asset rates
 
-Bounded rate oracle for YieldNest vault assets priced against a base asset (ETH, BNB, USDC).
+[RateProviderMiddleware](src/RateProviderMiddleware.sol) routes each vault asset to an approved provider through `getRate(asset)`. [BoundedRateOracle](src/BoundedRateOracle.sol) applies growth limits to a single source through `getPrice(asset)`. Both components can be deployed independently.
 
 **Status: v0.1.0 in development. Not audited. Do not use in production.**
 
-## What it does
+## Rate provider
+
+The rate provider quotes one whole token in the raw units of a YieldNest vault’s base asset.
+
+- [Middleware and static call prototype and examples](docs/prototype.md)
+- [V1 specification](docs/specification.md)
+- [Provider compatibility inventory](docs/compatibility.md)
+
+### Route a bounded rate to a vault
+
+When the oracle already quotes raw vault base units per whole share, use the static adapter with matching decimals. The caller must have the middleware's route manager role.
+
+```solidity
+uint8 decimals = middleware.baseDecimals();
+StaticCallRateProvider adapter = new StaticCallRateProvider(
+    asset, address(oracle), abi.encodeCall(oracle.getPrice, (asset)), decimals, decimals
+);
+middleware.setProvider(asset, adapter, asset);
+```
+
+The vault reads `middleware.getRate(asset)`. The adapter passes through capped rates and propagates reverts. Schedule `oracle.updateSnapshot()` separately. Decimal scaling alone cannot convert a different quote asset to the vault base.
+
+## Bounded rate oracle
 
 `BoundedRateOracle` wraps one rate source for one asset and applies a configurable action when the rate leaves a time-dependent band. Each bound has its own starting value. Both use the same checkpoint time.
 
@@ -123,7 +145,7 @@ With the pivot enabled, Venus first checks main against pivot, then fallback aga
 
 **A main-oracle breach does not guarantee a vault pause.** The fallback can return a price outside the main oracle's band. If the vault must stop on a breach, enforce that policy at the consumer before accepting the resolved price.
 
-The [integration tests](test/BoundedRateOracle.t.sol) exercise snapshot updates and failover through a [local harness](test/mocks/ResilientOracleLike.sol). They do not run against a deployed Venus instance.
+The [integration tests](test/unit/BoundedRateOracle.t.sol) exercise snapshot updates and failover through a [local harness](test/mocks/ResilientOracleLike.sol). They do not run against a deployed Venus instance.
 
 ## Things to know before choosing parameters
 
@@ -135,10 +157,13 @@ The [integration tests](test/BoundedRateOracle.t.sol) exercise snapshot updates 
 ## Layout
 
 ```
+src/RateProviderMiddleware.sol         vault rate registry
+src/provider/                          rate adapters
+script/DeployMiddleware.s.sol          middleware deployment
 src/BoundedRateOracle.sol              the oracle
 src/interfaces/                        IOracle, ICappedOracle, IBoundedRateOracle
 src/sources/ERC4626RateSource.sol      example source for ERC-4626 share rates
-test/BoundedRateOracle.t.sol           unit, fuzz and integration tests
+test/unit/                             offline unit, fuzz and integration tests
 docs/price-stable-oracle-research.md   research behind the design
 ```
 
@@ -151,6 +176,33 @@ forge test
 ```
 
 Requires Foundry. Compiled with Solidity 0.8.24.
+
+Run `forge test` for the offline unit suite. Each fork profile requires an archive RPC endpoint for its chain. No transactions are broadcast.
+
+| Profile | Block | Environment variable | Tests |
+|---|---:|---|---|
+| `mainnet` | 26,683,559 | `ETH_MAINNET_RPC_URL` | [Static calls](test/mainnet/StaticCallRateProvider.t.sol) and [custom providers](test/mainnet/CustomRateProviders.t.sol) |
+| `bsc` | 141,045,730 | `BSC_MAINNET_RPC_URL` | [BNB Chain custom providers](test/bsc/CustomRateProviders.t.sol) |
+
+```sh
+FOUNDRY_PROFILE=mainnet forge test
+FOUNDRY_PROFILE=bsc forge test
+```
+
+Each case deploys a transparent middleware proxy on the fork and registers a provider. The quote must match both the direct protocol calculation and the provider selected by ynETHx, ynUSDx or ynBNBx at that block.
+
+## Custom provider examples
+
+The [test-only providers](test/custom/providers) inherit `RateAdapter`, which binds an asset and rejects zero rates. Implement `_read()` in base units per whole token, then register the adapter with `middleware.setProvider(asset, adapter, asset)`.
+
+| Example | What it demonstrates |
+|---|---|
+| [Smokehouse and ynFlex](test/custom/providers/WstEthStrategyRateProvider.sol) | Pass the exact wstETH amount from the vault to Lido. |
+| [asBNB and slisBNB strategy](test/custom/providers/SlisBnbRateProvider.sol) | Convert via the minter or ERC-4626, then price the proceeds through Lista. |
+| [sfrxETH](test/custom/providers/SfrxEthRateProvider.sol) | Combine share price and the frxETH oracle with one rounding step. |
+| [FXBASE](test/custom/providers/FxBaseRateProvider.sol) | Price the 18-decimal fxUSD and 6-decimal USDC redemption legs separately. |
+| [FXSAVE](test/custom/providers/FxSaveRateProvider.sol) | Register FXBASE first, then reuse its quote through the middleware. Keep dependencies acyclic. |
+| [Retired Curve connector](test/custom/providers/CurveConnectorRateProvider.sol) | Decode the signed quote for historical comparison only. The legacy formula ignores freshness. |
 
 ## Research
 

@@ -12,12 +12,14 @@ import {
 } from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 
-import {BoundedRateOracle} from "../src/BoundedRateOracle.sol";
-import {IBoundedRateOracle} from "../src/interfaces/IBoundedRateOracle.sol";
-import {ERC4626RateSource} from "../src/sources/ERC4626RateSource.sol";
-import {MockSource} from "./mocks/MockSource.sol";
-import {ResilientOracleLike} from "./mocks/ResilientOracleLike.sol";
-import {MockToken, MockERC4626} from "./mocks/MockERC4626.sol";
+import {RateProviderMiddleware} from "../../src/RateProviderMiddleware.sol";
+import {StaticCallRateProvider} from "../../src/provider/StaticCallRateProvider.sol";
+import {BoundedRateOracle} from "../../src/BoundedRateOracle.sol";
+import {IBoundedRateOracle} from "../../src/interfaces/IBoundedRateOracle.sol";
+import {ERC4626RateSource} from "../../src/sources/ERC4626RateSource.sol";
+import {MockSource} from "../mocks/MockSource.sol";
+import {ResilientOracleLike} from "../mocks/ResilientOracleLike.sol";
+import {MockToken, MockERC4626} from "../mocks/MockERC4626.sol";
 
 contract BoundedRateOracleTest is Test {
     address internal constant ASSET = address(0xA55E7);
@@ -755,6 +757,31 @@ contract BoundedRateOracleTest is Test {
     // --------------------------------------------------------------------------------------
     // Used behind a ResilientOracle-style consumer
     // --------------------------------------------------------------------------------------
+
+    function test_middlewarePropagatesOracleCapsAndReverts() public {
+        MockToken base = new MockToken();
+        RateProviderMiddleware middleware = RateProviderMiddleware(
+            address(
+                new TransparentUpgradeableProxy(
+                    address(new RateProviderMiddleware()),
+                    proxyOwner,
+                    abi.encodeCall(RateProviderMiddleware.initialize, (address(base), address(this)))
+                )
+            )
+        );
+        uint8 decimals = middleware.baseDecimals();
+        StaticCallRateProvider adapter = new StaticCallRateProvider(
+            ASSET, address(oracle), abi.encodeCall(oracle.getPrice, (ASSET)), decimals, decimals
+        );
+        middleware.setProvider(ASSET, adapter, ASSET);
+        assertEq(middleware.getRate(ASSET), START_RATE);
+        (uint256 lower, uint256 upper) = oracle.bounds();
+        source.setRate(upper + 1);
+        assertEq(middleware.getRate(ASSET), upper);
+        source.setRate(lower - 1);
+        vm.expectRevert(abi.encodeWithSelector(IBoundedRateOracle.RateBelowLowerBound.selector, lower - 1, lower));
+        middleware.getRate(ASSET);
+    }
 
     function test_resilientFlow_mainAgreesWithPivot() public {
         MockSource pivot = new MockSource(START_RATE);
